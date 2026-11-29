@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -266,7 +267,15 @@ class ImportedModuleKeyTests(Base):
         orig, twin = self.project(files, {"strings": "hide", "rename_dirs": True})
         text = next(p for p in twin.rglob("*.py") if "importlib" in p.read_text(encoding="utf-8")).read_text(
             encoding="utf-8")
-        self.assertRegex(text, r'files\("\w+_\d{4}\.data"\)')             # renamed like the import, not str_
+        # renamed like the import, not hidden as str_: the dotted name must be the twin's own package path.
+        # Which parts get an alias depends on the scan (the CI on Linux differed from Windows), so the test
+        # checks the folders the string names instead of one spelling.
+        m = re.search(r'files\("([\w.]+)"\)', text)
+        self.assertIsNotNone(m, text)
+        dotted = m.group(1)
+        self.assertNotRegex(dotted, r"^str_\d{4,}$")
+        self.assertNotEqual(dotted, "pkg.data")
+        self.assertTrue((twin.joinpath(*dotted.split(".")) / "__init__.py").is_file(), dotted)
         self.assertNotIn("Registry of examples", text)
         self.assertEqual(Project(orig).check(compile_check=False).roundtrip_failures, [])
 
