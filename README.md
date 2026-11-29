@@ -1,13 +1,18 @@
 # DoppelCode - a private twin of your code for AI agents
 
+![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
+
 **Version:** 0.7.0b5.post1 (public beta)
+
 **Date:** 2026-11-30
 
 DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
-writes a **twin** of your project: the same code with your names, file names, comments and strings replaced
-by placeholders, optionally with your tuned constants hidden and your core function bodies left out. The AI
-works only on the twin. `doppel import` merges its edits back into your original with the real names, and
-DoppelCode records what was sent to the AI, so you can show later which parts of your code an AI was given.
+writes a **twin** of your project: the same code with your names and file names replaced by placeholders.
+By default (`scrub`) names are replaced everywhere, including inside comments and strings; `comments: hide`
+and `strings: hide` replace whole comments and strings. Optionally your tuned constants are hidden and your
+core function bodies left out. The AI works only on the twin. `doppel import` merges its edits back into
+your original with the real names, and DoppelCode records what was sent to the AI, so you can show later
+which parts of your code an AI was given.
 
 Python 3.11+, no third-party packages. Optional: gcc/g++ or clang (header harvesting, compile check), git
 (3-way merge).
@@ -33,7 +38,7 @@ doppel export path/to/project --out path/to/twin # writes the twin
 
 | Level | What the AI sees | Config |
 |---|---|---|
-| Names only | your code with names, file names, comments and strings replaced | default (`comments` / `strings`: `scrub` or `hide`) |
+| Names only | your code with names and file names replaced everywhere, including inside comments and strings (`scrub`); with `hide`, whole comments and strings replaced | default `scrub`; `comments: hide` / `strings: hide` |
 | + secret constants | tuned values and tables replaced by `K_` aliases with dummy values | `secret_symbols`, `secret_values`, `secret_files` |
 | + withheld functions | the signature only; the body stays on your PC | `core_functions`, `core_modules` |
 
@@ -240,7 +245,7 @@ by indexing such as `frequencies[target_sequence[i]]`), the table's small intege
 ## Withheld functions (optional)
 
 Choose functions the AI may call but not read. In the twin their body becomes a stub; everything
-else is obfuscated as before:
+else is renamed as before:
 
 ```python
 def fn_0004(self, v_0005):
@@ -370,6 +375,9 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
 - DoppelCode reduces what an AI sees; it does not make code unreadable. Function signatures, call structure, control
   flow and well-known algorithms stay visible in the twin, and a capable model can often tell what a program
   does.
+- With the default scrub, the rest of the text in comments and strings stays visible, including words that are
+  parts of your names (for example a product name inside a message or a key string). Use hide for code whose
+  comments or messages are sensitive.
 - Values are hidden only if you mark them (`secret_*`); `doppel secrets suggest` proposes candidates.
 - A withheld function cannot be edited by the AI: it describes the change in plain words and you apply it, or
   you release the body for one session (`doppel withhold release`), which is recorded.
