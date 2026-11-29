@@ -386,3 +386,7 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
 ```
 python -m unittest discover -s tests
 ```
+
+## License
+
+DoppelCode is free for personal use, education, research and other noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE). Any commercial use, including use by or for a company, requires a paid commercial license: see [COMMERCIAL.md](COMMERCIAL.md).
