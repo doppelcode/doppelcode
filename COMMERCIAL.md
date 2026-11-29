@@ -1,7 +1,9 @@
 # Commercial License
 
-**Version:** 1.0
-**Date:** 2026-11-28
+**Version:** 1.1
+
+**Date:** 2026-11-29
+
 **Scope:** Who needs a paid license for DoppelCode, what it costs and how to get one
 
 ---
@@ -29,7 +31,7 @@ service), needs a commercial license.
 |---|---|
 | Per developer, per year | $39 |
 | Early-adopter price (the first 20 companies; locked for the first year) | $19 per developer, per year |
-| Team pack (up to 10 developers, per year) | $149 |
+| Team pack (up to 10 developers, per year) | $299 |
 
 Prices are in US dollars. Personal, education, research and other noncommercial use stays free.
 
