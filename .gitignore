@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+samples/**/build/
+
+# DoppelCode state and twins from local runs
+.doppel/
+.cobf/
+obf_*/
+
+# packaging output
+/build/
+/dist/
+*.egg-info/

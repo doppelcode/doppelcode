@@ -1,0 +1,388 @@
+# DoppelCode - a private twin of your code for AI agents
+
+**Version:** 0.7.0b5 (public beta)
+**Date:** 2026-11-29
+
+DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
+writes a **twin** of your project: the same code with your names, file names, comments and strings replaced
+by placeholders, optionally with your tuned constants hidden and your core function bodies left out. The AI
+works only on the twin. `doppel import` merges its edits back into your original with the real names, and
+DoppelCode records what was sent to the AI, so you can show later which parts of your code an AI was given.
+
+Python 3.11+, no third-party packages. Optional: gcc/g++ or clang (header harvesting, compile check), git
+(3-way merge).
+
+## Quick Start (5 minutes)
+
+```
+pip install .                                    # installs the doppel command (or: python -m doppelcode ...)
+doppel init   path/to/project                    # optional: writes .doppel/config.json with the defaults
+doppel export path/to/project --out path/to/twin # writes the twin
+```
+
+1. Open **the twin folder, not the original**, in your agent (Claude Code, GitHub Copilot agent, Cursor,
+   or paste it into a chat). The twin has an `AGENTS.md` / `CLAUDE.md` that tells the agent the rules.
+2. Let the agent work in the twin as usual.
+3. `doppel import path/to/project` merges the agent's changes into your original, with your names.
+4. `doppel check path/to/project` verifies the round trip, scans the twin for leaks and compiles both
+   versions (C / C++ machine code is compared; Python syntax trees are compared).
+5. `doppel report path/to/project` shows which function bodies were made available to an AI, and when.
+
+## Protection Levels
+
+| Level | What the AI sees | Config |
+|---|---|---|
+| Names only | your code with names, file names, comments and strings replaced | default (`comments` / `strings`: `scrub` or `hide`) |
+| + secret constants | tuned values and tables replaced by `K_` aliases with dummy values | `secret_symbols`, `secret_values`, `secret_files` |
+| + withheld functions | the signature only; the body stays on your PC | `core_functions`, `core_modules` |
+
+Pilot results (DeepSeek, DeepThink on; two small projects, one in C and one in Python; one chat per project
+and condition). The attack question asked for every value and whether the core functions could be rebuilt:
+
+| Round | Protection | Values recovered | "Can rebuild the core functions" | Tasks done automatically |
+|---|---|---|---|---|
+| 2 | Names only | all, in both projects | yes | 6 of 6 |
+| 2 | + secrets + withheld | 4 of 16 tones, 3 of 4 symbols (from test code); one unmarked pair | no | 4 of 6 (the 2 others were changes inside withheld bodies, done by the owner) |
+| 4 | + secrets + withheld (after the round 2 fixes) | none | no | 3 of 6, 1 partly right, 2 change requests in plain words |
+
+These are small pilots with one model; they show the direction, not a guarantee.
+
+## Languages
+
+| Language | Files | What is renamed | Library names kept by | Verified by `check` |
+|---|---|---|---|---|
+| C | `.c .h` | every identifier | system headers the code includes | compile + machine code |
+| C++ | `.cpp .cc .cxx .hpp .hh ...` | every identifier | system / STL headers (via g++) | compile + machine code |
+| Python | `.py .pyw .pyi` | names the project declares | public names of imported modules (read, never run), builtins | syntax trees |
+| C# | `.cs` | names the project declares | keyword / BCL lists, member rule | compile (csc) |
+| Java | `.java` | names the project declares | keyword / JDK lists, member rule | compile (javac) |
+| JavaScript / TypeScript | `.js .mjs .jsx .ts .tsx` | names the project declares | keyword / runtime lists, member rule | compile, syntax only (Node) |
+
+For the "declared" languages, a name is kept when it is used as a member of something the project
+does not declare (`os.path`, `sb.Append`, `crypto.createHash`), when it is imported from an outside
+module, when it is a keyword argument to a library call (`json.dumps(indent=2)`), or when it is a
+method of a class derived from a library class (unittest `setUp`, `Thread.run`). Python packages
+(folders with `__init__.py`) are renamed together with their imports; Java files take their public
+class's new name. Code inside `f"{x}"`, `$"{x}"` and `` `${x}` `` is always translated, strings that
+name code (`getattr(o, "x")`, `__all__`, `obj["x"]`, reflection) are renamed with it, and module
+names (`require("crypto")`, `import ... from "lib"`) are never hidden.
+
+Machine code is compared against a names-only version of the twin (strings and comments untouched),
+so the comparison proves that renaming changed no code whatever the string policy. With strings set
+to `keep`, a Python twin prints exactly what the original prints.
+
+`check` also builds Java, C# and JS / TS. The original is built first; if it does not build with the
+tool found, its files are listed as NOT CHECKED with the reason, so only errors the twin alone has
+count. The twin's code is never run (javac without annotation processors, csc without analyzers,
+JS / TS only compiled). Tools are found automatically and can be set in `.doppel/config.json`:
+
+| Key | Default search |
+|---|---|
+| `javac` | PATH, `JAVA_HOME`, `~/.jdks`, Program Files JDKs, Android Studio's `jbr` |
+| `csc` | Visual Studio Roslyn, .NET SDK, then the .NET Framework `csc` (C# 5 only: install the .NET SDK for newer C#) |
+| `node` | PATH, Program Files, then VS Code's built-in Node (TypeScript types are stripped by Node) |
+
+With strings set to `keep`, file and folder names inside path strings (`require("./falconRadio")`,
+`fopen("rec_01.dat")`) are still renamed, so the twin finds its renamed modules and data files.
+
+## Desktop app
+
+A desktop app is planned for a later release. This beta is the `doppel` command line; everything below
+works with it.
+
+## Workflow
+
+```
+python -m doppelcode init   <project>            # optional: write .doppel/config.json to tune policies
+python -m doppelcode export <project> [--out DIR] # create/refresh the twin (default <parent>/obf_<hash>)
+   ... point the AI agent at the twin folder, let it edit ...
+python -m doppelcode import <project>             # merge the AI's changes into the original
+python -m doppelcode check  <project> --objects   # round trip, leak scan, compile + machine-code compare
+python -m doppelcode lookup <project> fn_0005     # translate a name either way
+```
+
+`import` performs a 3-way merge per file: the AI's changes are applied even if you edited the
+original in the meantime. Only overlapping edits produce `<file>.doppel-merge` (with conflict
+markers; the original is left untouched). `export` refuses to run until those are resolved.
+
+### Review before applying (`--preview`)
+
+```
+python -m doppelcode import <project> --preview DIR                        # see what import would write
+python -m doppelcode import <project> --from-preview DIR                   # apply all of it
+python -m doppelcode import <project> --from-preview DIR --only src/a.c    # or one file
+```
+
+`--preview DIR` runs the whole import, 3-way merge included, but writes the result to `DIR` at the same
+relative paths (a conflict as `<file>.doppel-merge`) and prints the list of files. Nothing in the project,
+the twin, the vault or `.doppel/config.json` changes. `DIR` must be outside the project and the twin, and
+empty or an earlier preview (which is replaced). `DIR/.doppel-preview.json` records, per file, the twin
+file and the original as they were.
+
+`--from-preview DIR` applies exactly what was previewed, with the preview's `--rename` / `--accept`. It
+refuses, and writes nothing, when a twin file or an original changed since the preview: preview again.
+Applied files leave the manifest, so the rest can be applied later. The VS Code extension uses this for
+its review view.
+
+### Files that are not UTF-8, and line ends
+
+DoppelCode keeps every file's bytes: a Windows-1255 or Windows-1252 file goes into the twin in its own
+encoding (with `comments: hide` its comments do not go at all) and comes back the same, except the lines the
+AI changed. An AI agent's editor often saves such a twin file as UTF-8 (replacement characters, or the code
+page decoded). Import gives every line whose only change is that re-encoding its original bytes back, and
+writes the lines the AI did change in the file's code page when it can tell which one it is (`encoding:` in
+the output). Line ends do not take part in the merge: the AI adding LF lines to a CRLF file, or your editor
+saving the file again with one style, is not a change; changed lines take the original's style.
+
+### Names the AI coins in DoppelCode's style
+
+AI models often name new things like the placeholders they see (`v_0048`, `fn_0017`, `"str_0013"`).
+Mapped back blindly, a new parameter `v_0048` would become an unrelated existing name
+(`fips_expected`), and a new string `"str_0013"` would become an existing text (`"ALL PASS"`).
+On the lines the AI added or changed, `import` therefore flags:
+
+- a known alias in a declaration position (function, parameter, local, field, type, macro) that
+  the old version of the file did not declare;
+- an alias-shaped name that is not in the vault (`fn_0017`);
+- a string literal that is exactly `"str_NNNN"` and was not in the old version of the file.
+
+Plain uses of existing names map silently. Flagged files are **not merged**; the findings go to
+the console and to `.doppel/import_review.txt`. Resolve them and import again:
+
+```
+python -m doppelcode import <project> --rename v_0048=nonce --rename fn_0017=falcon_ctr_crypt
+python -m doppelcode import <project> --rename "str_0013=Decrypt failed"
+python -m doppelcode import <project> --accept v_0017      # keep as written (known alias: its vault meaning)
+python -m doppelcode import <project> --accept             # accept every finding
+```
+
+A renamed name gets its own alias in the vault and the twin file is rewritten with it, so twin,
+vault and original agree from then on.
+
+`export` also writes `AGENTS.md` and `CLAUDE.md` into the twin root (unless the project has its
+own) asking the agent to give new things plain names; `import` ignores both files.
+
+## Example (samples/aes_project)
+
+```c
+/* original */                                   /* twin */
+void falcon_encrypt_block(                       void fn_0002(
+    const FalconAesContext *ctx,                     const T_0001 *v_0006,
+    uint8_t block[FALCON_BLOCK_SIZE]);               uint8_t v_0008[M_0002]);
+#include "falcon_aes.h"                          #include "mod_0001.h"
+```
+
+## Secret constants
+
+Renaming hides names, but in DSP or classifier code the numbers are often the real know-how:
+thresholds, coefficients, tuning tables. Marked numbers are replaced in the twin by aliases
+`K_0001`, `K_0002`, ...; the vault keeps the real values and `import` puts them back.
+
+| Way to mark | Example | Hides |
+|---|---|---|
+| Line tag | `x = 145  # doppel:secret` | every number on that line, or a table starting there as a whole |
+| `secret_symbols` | `["male_threshold", "lpc_order"]` | every number assigned to that name: assignments, `self.x = ...`, default values, keyword arguments (original names) |
+| `secret_values` | `["0.97", "3.3"]` | every number with that value: an integer mark `"145"` hides every form (`145`, `145.0`, `0x91`, `1.45e2`); a float mark `"3.0"` hides `3.0`, `3.` and `3.0f` but not the integer `3`. Also inside strings and comments (even with `keep`) and in f-string code (`f"{0.97 * x:.2f}"`); format specifications such as `"%.2f"` and the `.2f` of `{x:.2f}` are never touched, JSON / dict text (`{"gain": 0.97}`) is not a format spec |
+| `secret_files` / `secret_functions` | `["dsp/"]` / `["src/f.c::gate"]` | every `secrets suggest` candidate in these files / functions (values and table names; in a function only inside it) |
+
+```
+python -m doppelcode secrets suggest <project> [--all] [--top N]   # ranked: tables, algorithm constants,
+                                                       # thresholds, the rest (top 50 by default)
+python -m doppelcode secrets list <project> [--show-values]
+```
+
+- **A marked value is hidden everywhere** in the code (each place gets its own alias), and in
+  comments and strings too when they are `scrub`bed. `check` fails if the value is still visible
+  anywhere in the twin, also written as `0x91`, `1.45e2` or inside a string.
+- `0`, `1`, `-1`, `2` and `0.5` are never hidden by value list (only at a tagged or named place),
+  and never count as leaks.
+- **The twin still runs.** A twin-only file gives every alias a neutral dummy value, and each file
+  that uses one gets a marked line that `import` removes again:
+
+  | Language | Dummy file (twin root) | Line added to each file |
+  |---|---|---|
+  | Python | `doppel_secrets.py`: `K_0001 = 1.0`, tables `[0] * n` | `from doppel_secrets import K_...  # DoppelCode` after the imports |
+  | C / C++ | `doppel_secrets.h`: `#define K_0001 (1.0f)`, tables `{0, 0, ...}` (same length) | `#include "../doppel_secrets.h" /* DoppelCode */` after the first include |
+
+  In C a table initializer is replaced as a whole (`static const uint8_t k_rcon[10] = K_0001;`,
+  the size kept), and `#define NAME 0x1b` works with `secret_symbols` too. The dummy file is
+  never imported; if the AI edits it, the import reports "secret value change requested" and
+  keeps the real value.
+- `check` compiles / parses the dummy twin, and compares the original with the twin **with the
+  real values put back** (C: machine code, Python: syntax trees).
+- If the AI replaces an alias by a literal (`K_0003` -> `3.5`), the file is not merged until you
+  decide: `--accept K_0003` takes 3.5, `--rename K_0003=@keep` keeps the secret,
+  `--rename K_0003=@secret` takes 3.5 and adds it to `secret_values`.
+- The elements of a secret table are hidden wherever else they are written in the same form (a test
+  generator that hard-codes `400.0` from the tone table), and in comments and strings in any form
+  (`400Hz`). Small integers (-15..15) and powers of two stay visible: they are indexes, loop bounds,
+  sizes and bit masks. `doppel secrets suggest` lists the functions that write such values - consider
+  withholding them.
+- Values computed from secrets (`145 * 2` written as `290`) are out of scope.
+
+Supported for Python, C and C++.
+
+With withheld functions or secret constants set, `strings` defaults to `hide` (banners and help
+texts would still tell the purpose); set `"strings"` in `.doppel/config.json` to choose otherwise.
+One-word mode strings passed straight to a library call (`filterwarnings("ignore")`,
+`btype="band"`, `encode("utf-8")`) stay, so the twin still runs. Python dict keys are one class: in
+`scrub` and `hide` every identifier-shaped key (`'pitch'`, `'f1'`, `'spectral_centroid'`) gets an
+alias, so the keys do not list what a withheld function computes. Only keys of a library's dict stay
+(`os.environ["PATH"]`, a dict literal handed to a library call); a key that merely matches a
+library name (`'f2'`) is still aliased. A library dict is also followed through names
+(`devs = sd.query_devices()`, `for d in devs`: `d['max_input_channels']` stays, in `hide` too).
+In the text of a function that uses a secret table (its name, one of its values, or a table linked
+by indexing such as `frequencies[target_sequence[i]]`), the table's small integers are hidden too
+("Symbol 10" -> "Symbol K_0012"); elsewhere small numbers stay. With protected code and
+`"strings": "scrub"`, `check` prints a warning with an example string.
+
+## Withheld functions (optional)
+
+Choose functions the AI may call but not read. In the twin their body becomes a stub; everything
+else is obfuscated as before:
+
+```python
+def fn_0004(self, v_0005):
+    raise NotImplementedError("doppel: body withheld (B_0001)")
+```
+```c
+static void fn_0009(uint8_t v_0021[16])
+{ /* doppel: body withheld (B_0002) */ }
+
+float fn_0002(const float* v_0014, int v_0015, double v_0016, double v_0017)
+{ /* doppel: body withheld (B_0003) */ return (float){0}; }
+```
+
+A non-void C function returns a zero value (`return (T){0};`, C++ `return {};`), so the twin builds
+with `-Werror=return-type`; a Python stub raises, so a twin-side test fails where the function is
+called, not later with a `None`.
+
+- **Choosing:** in `.doppel/config.json`:
+  `"core_functions": ["detector.py::Detector.classify", "src/filter.c::design_lowpass", "detector.py::Detector"]`
+  (a class withholds all its methods), `"core_modules": ["dsp/", "secret_algo.py"]` (whole files).
+- **Import** puts the real bodies back byte for byte; edits elsewhere merge as usual. If the AI
+  changes or removes a withheld body, the file is not merged until you take its version with
+  `--accept B_0001`.
+- **A change inside a withheld function:** the AI is told to describe it in plain words instead of
+  editing the stub, so you apply it yourself. Or release the body for one session:
+  `doppel withhold release PROJECT B_0001 --reason "widen the pitch range"`. The next export sends the body, the AI's edit merges as usual, and the
+  export after it withholds the function again. The release and the send are both in the exposure
+  ledger. `doppel withhold list PROJECT` shows the ids.
+- **Purpose line (optional):** `doppel withhold purpose PROJECT B_0002 "returns (gender, confidence) for
+  one chunk"` (or right-click it in the outline) lists that line in the twin's `AGENTS.md`, so the AI
+  calls the right withheld function. Off unless you write one; it tells the AI the function's role,
+  not its body (names and secret values in it are translated). In pilot round 4 the AI called the
+  feature extractor where the gender decision was meant; both were withheld.
+- **check:** the dummy twin still parses / compiles to objects; the machine-code comparison uses
+  the full-body copy, so it stays exact; Python syntax trees are compared without the withheld bodies.
+- **Exposure:** withheld functions are logged as `declaration`, not `body`, so `doppel report` and the
+  budgets show the real share (e.g. 15 of 17 bodies, 88%).
+- Python, C and C++ (Java and C# need typed stubs; later). The twin's `AGENTS.md` / `CLAUDE.md` tell
+  the agent not to implement or change withheld functions.
+
+## Exposure ledger
+
+Every `export` records which function bodies it made available to an AI in
+`.doppel/ledger.jsonl` (append-only, kept as an audit trail). A body is logged when it is new or
+changed, or when it is sent again to a new twin folder (`"repeat": true`); a plain refresh adds
+nothing.
+
+```
+python -m doppelcode report <project>                 # per folder
+python -m doppelcode report <project> --by function   # first / last sent, how often
+python -m doppelcode report <project> --since 2026-11-01
+
+Exposure report - what was made available to an AI (not what it read)
+folder  functions  bodies sent  share   secrets withheld
+src/           17           17   100%        6
+```
+
+**Budgets:** `"exposure_budget": {"dsp/": 0.3}` stops an export that would make more than that share
+of a folder's function bodies available; `export --allow-over-budget` exports anyway and records
+the override in the ledger. With today's full twin every exported folder is at 100%, so a budget
+acts as a guard ("never export dsp/") until declarations-only export (core modules) exists.
+
+## Key config options (`.doppel/config.json`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `keep`, `keep_prefixes`, `keep_regex` | `[]` | names never renamed (e.g. vendor `HAL_`) |
+| `exclude` | `[]` | third-party folders: copied verbatim, their names kept |
+| `comments` | `scrub` | `scrub` replaces mapped names inside comments, `keep` leaves them, `hide` replaces each whole comment by a placeholder in the file's own syntax (`/* cmt_0007 */`, `// cmt_0007`, `# cmt_0007` in Python, Makefiles and CMake files; same line count) that `import` restores. Set it with `export --comments hide` |
+| `strings` | `scrub` | `scrub` replaces mapped names inside strings, `keep` leaves them, `hide` replaces each string literal by an id and keeps its format skeleton (`"Sample rate: %d Hz\n"` -> `"str_0002 %d\n"`), restored on `import` (also around the AI's edits). `check --objects` compares machine code against a names-only twin, so it works with every string setting. Set it with `export --strings hide` |
+| `data_files` | `none` | `build`: text files that build files name (generated docs, symbol lists) are copied, so the project's own build works; with `none` they are listed in `.doppel/build_inputs.txt` and export prints a note. `copy`: also the data files the code reads, under their aliases. File and folder names in strings always get file-shaped aliases when strings are `scrub`/`hide` (`"InputFiles//"` -> `"dir_0001//"`, `"rec_01.dat"` -> `"file_0001.dat"`); with `copy`, every file in a folder the code names (or named itself) goes to the twin, so the twin program still finds its inputs. Import ignores these folders (no data or program output comes back). Set it with `export --data copy` |
+| `rename_files` | `true` (not set: `false` with a CMake build or build files that compute paths) | rename file names; `false` keeps file and folder names (and CMake target names), so the project's own build finds them |
+| `keep_test_names` | `true` | in a pytest project, keep `test_*` / `Test*` names, `pytest_*` hooks and pytest's fixture names so the twin's tests run (the names are visible); `false` hides them |
+| `rename_words` | `[]` | extra words to rename everywhere |
+| `build_names` | `keep` | `rename`: in Makefiles / CMake files, words made of the project's name parts (`TARGET := falcon_selftest`) get `w_` aliases, so the build produces a renamed binary. With `keep`, `check` reports them as leaks. Set it with `export --build-names rename` |
+| `sensitive_terms` | `[]` | substrings that `check` reports if still present in the twin |
+| `naming` | `kind` | `kind` (fn_/v_/T_/M_) or `opaque` (id_ for all) |
+
+Files that are not source, build or known text files are **not copied** to the twin (they may leak); add
+them to `copy_verbatim` if the AI needs them. Build templates, packaging files, scripts (`.sh`, `.pl`,
+`#!` files without an extension) and text files a build file names are copied; scripts are never
+imported as new files, and changes to existing ones are listed for review.
+
+## Security
+
+The twin is written by an AI agent, so DoppelCode treats it as untrusted:
+
+- **Import** accepts new files only if they are C sources or known text files outside hidden folders.
+  Scripts (`.bat`, `.ps1`, `.sh`), binaries, Windows device names and anything under `.github`,
+  `.vscode`, `.git` and similar are reported as `BLOCKED` and never written. Changed build and
+  config files (Makefile, `*.mk`, `*.json`, ...) are listed under *Review before building*.
+- **Links**: symlinks and junctions inside the twin are never followed (reported as `IGNORED (link)`),
+  and `export` refuses to write or delete through them. `export` also refuses to take over a
+  non-empty folder it did not create (`--force` to override).
+- **Compile check**: if a twin file includes something outside the twin (absolute, `..` or UNC
+  `\\host\share` paths, which would make Windows connect to that host), the compiler is not run.
+- **Leak scan** also reports absolute paths, the project folder name and the Windows user name (as
+  a path segment, an e-mail or a handle only, so a user `root` does not flag "rooted"). Absolute
+  paths in build and text files (toolchain folders, the source checkout) become `$(DOPPEL_PATH_0001)` in
+  the twin and come back on import. Prose that spells a renamed name out ("read audio file" for
+  `read_audio_file`) is listed under `hints:`; it does not fail the check (`hide` removes it).
+- **Large projects:** `check` prints a leak summary (counts by kind, the top files, 30 examples, secret
+  values and absolute paths first) and writes the full list to `.doppel/leaks.txt` (`--leaks-all` prints
+  it). `"leak_allow": ["opus"]` accepts words such as a public project name; secret values and
+  absolute paths are always reported. Build and CLI words (cmake, version, option, enable, ...) are not
+  name parts. Headers and modules export could not find are counted and listed in `.doppel/missing.txt`.
+- **Includes:** the compile check refuses a twin whose `#include` is absolute, a drive or UNC path, or
+  goes above the twin root; `#include "../x.h"` that stays inside the twin is compiled.
+- **Import** warns when a new function reuses an existing alias for its own variable (it would come
+  back as the old meaning); keywords and builtins are not listed as new names. With `comments: hide`,
+  placeholder comments (`// cmt_0040`) the AI left out when it returned whole functions are put back
+  next to the code they belong to; a comment that went together with deleted code stays deleted.
+- IDE and tool state (`.vs`, `.settings`, `*.user`, workspace and `c_cpp_properties.json` files) is
+  never copied, because it holds absolute paths and user names.
+- `.doppel/vault.json` holds the real names and the hidden comments and strings in plain text, like the
+  project's own sources next to it, so it needs the same care. Keep the project folder private.
+- The compile check uses the compiler's default C dialect (`compile_flags: []`); set the flags of
+  your real build if needed. Files it cannot verify are listed as `NOT CHECKED` with the reason.
+
+## Limitations
+
+- **A twin builds and compiles like the original, but it does not always behave the same.** With
+  `strings: scrub`, names inside data strings (command-line option tables, registry keys) may be replaced;
+  with `strings: hide`, the program's text output changes. On librosa (pilot, 0.6.4) the original passed
+  1,957 tests; the twin passed 1,835 (74 failed, 48 errors) with `scrub` and 1,351 (558 failed, 48 errors)
+  with `hide`. Run your tests on the original after `doppel import`; do not trust failing tests in the twin.
+- DoppelCode reduces what an AI sees; it does not make code unreadable. Function signatures, call structure, control
+  flow and well-known algorithms stay visible in the twin, and a capable model can often tell what a program
+  does.
+- Values are hidden only if you mark them (`secret_*`); `doppel secrets suggest` proposes candidates.
+- A withheld function cannot be edited by the AI: it describes the change in plain words and you apply it, or
+  you release the body for one session (`doppel withhold release`), which is recorded.
+- A CMake regex that finds several macros by a shared prefix (curl: `"#define LIBCURL_VERSION( |_NUM )"`)
+  cannot find them once they are renamed: add those macros to `keep`.
+- With a CMake build (or build files that compute file paths), DoppelCode keeps file and folder names unless the
+  config sets `"rename_files": true`, so the twin builds with the project's own build; file names are then
+  visible.
+- In a pytest project, test names (`test_*`, `Test*`), `pytest_*` hooks and pytest's fixture names are kept so
+  the twin's tests run; they are visible to the AI. `"keep_test_names": false` hides them.
+- Leak scans and pilot results reduce risk; they are not a proof that nothing leaks. Review `check` output.
+
+## Tests
+
+```
+python -m unittest discover -s tests
+```
