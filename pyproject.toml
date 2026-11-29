@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE"]
+authors = [{ name = "DoppelCode", email = "doppelcode.license@gmail.com" }]
 dependencies = []
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -24,6 +25,11 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Software Development",
 ]
+
+[project.urls]
+Homepage = "https://github.com/doppelcode/doppelcode"
+Source = "https://github.com/doppelcode/doppelcode"
+Issues = "https://github.com/doppelcode/doppelcode/issues"
 
 [project.scripts]
 doppel = "doppelcode.cli:main"

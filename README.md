@@ -1,7 +1,7 @@
 # DoppelCode - a private twin of your code for AI agents
 
-**Version:** 0.7.0b5 (public beta)
-**Date:** 2026-11-29
+**Version:** 0.7.0b5.post1 (public beta)
+**Date:** 2026-11-30
 
 DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
 writes a **twin** of your project: the same code with your names, file names, comments and strings replaced
@@ -15,7 +15,8 @@ Python 3.11+, no third-party packages. Optional: gcc/g++ or clang (header harves
 ## Quick Start (5 minutes)
 
 ```
-pip install .                                    # installs the doppel command (or: python -m doppelcode ...)
+pip install doppelcode                           # installs the doppel command (or: python -m doppelcode ...)
+pip install .                                    # or: install from source, in a clone of this repo
 doppel init   path/to/project                    # optional: writes .doppel/config.json with the defaults
 doppel export path/to/project --out path/to/twin # writes the twin
 ```

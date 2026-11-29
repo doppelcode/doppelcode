@@ -1,7 +1,7 @@
 # Changelog
 
-**Version:** 1.4
-**Date:** 2026-11-29
+**Version:** 1.5
+**Date:** 2026-11-30
 **Scope:** One line per DoppelCode version since 0.4.0
 
 ---
@@ -16,6 +16,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.7.0b5.post1 | 2026-11-30 | Packaging only: PyPI publishing workflow, project links, license wording. No code changes. |
 | 0.7.0b5 | 2026-11-29 | Files that are not UTF-8: export no longer fails on a non-UTF-8 byte inside a function; import keeps the original's bytes on lines the AI's editor only re-encoded, and writes changed lines in the file's code page. Line ends no longer take part in the merge (a user's editor re-saving the AI's LF lines as CRLF made the next import conflict). |
 | 0.7.0b4 | 2026-11-28 | Import review: `import --preview DIR` writes the merged files to DIR and changes nothing; `import --from-preview DIR [--only FILE]` applies exactly what was previewed. |
 | 0.7.0b3 | 2026-11-28 | Renamed from cobf to DoppelCode: package doppelcode, command doppel, project folder .doppel (an old .cobf folder is still read). |
