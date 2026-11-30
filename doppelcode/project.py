@@ -209,6 +209,15 @@ class CheckReport:
                     or self.unsafe_includes or self.python_differ)
 
 
+def same_path(a: Path | str | None, b: Path | str | None) -> bool:
+    """Two spellings of one folder: resolved (links, and on Windows 8.3 short names such as RUNNER~1, also for a
+    path that no longer exists: its existing part is resolved) and compared case-insensitively where the file
+    system is. A path from a vault (the project, the twin) may have been stored in another spelling."""
+    if not a or not b:
+        return False
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 class Project:
     def __init__(self, root: Path | str, twin: Path | str | None = None):
         self.root = Path(root).resolve()
@@ -225,7 +234,7 @@ class Project:
         self.moved_from: str | None = None
         self.copy_of: str | None = None
         recorded = self.vault.data.get("project")
-        if self.vault.exists and recorded and os.path.normcase(recorded) != os.path.normcase(str(self.root)):
+        if self.vault.exists and recorded and not same_path(recorded, self.root):
             if any((Path(recorded) / d / "vault.json").is_file() for d in (STATE_DIR, LEGACY_STATE_DIR)):
                 self.copy_of = recorded
             else:
@@ -240,11 +249,11 @@ class Project:
             return self._twin_override
         remembered = self.vault.data.get("twin")
         if remembered and not self.copy_of:
-            return Path(remembered)
+            return Path(remembered).resolve()       # an older vault may hold another spelling (8.3, case)
         if self.cfg["twin_dir"]:
             p = Path(self.cfg["twin_dir"])
             p = (p if p.is_absolute() else self.root / p).resolve()
-            if not (self.copy_of and remembered and os.path.normcase(str(p)) == os.path.normcase(remembered)):
+            if not (self.copy_of and same_path(p, remembered)):
                 return p
         tag = hashlib.sha1(str(self.root).lower().encode()).hexdigest()[:6]
         old = self.root.parent / f"obf_{tag}"          # the default name before 0.7.0b9
@@ -927,8 +936,7 @@ class Project:
     def export(self, force: bool = False, allow_over_budget: bool = False) -> ExportReport:
         """``allow_over_budget``: export even when a folder goes over its exposure budget (logged)."""
         twin = self.twin
-        twin_fresh = not (twin.is_dir() and any(twin.iterdir())) or os.path.normcase(
-            str(self.vault.data.get("twin") or "")) != os.path.normcase(str(twin))
+        twin_fresh = not (twin.is_dir() and any(twin.iterdir())) or not same_path(self.vault.data.get("twin"), twin)
         if self.vault.exists and twin.exists():
             pending = self.pending_twin_changes()
             if pending and not force:
@@ -942,7 +950,7 @@ class Project:
                             "delete these files first (export would drop the AI change from the twin):\n  "
                             + "\n  ".join(unresolved))
         if (twin.is_dir() and any(twin.iterdir()) and not force
-                and os.path.normcase(str(self.vault.data.get("twin") or "")) != os.path.normcase(str(twin))):
+                and not same_path(self.vault.data.get("twin"), twin)):
             raise DoppelError(f"the twin folder {twin} is not empty and was not created by DoppelCode for this project. "
                             "Choose an empty or new folder (or use --force to write into it anyway).")
         report = ExportReport(twin=twin, skipped=skipped)

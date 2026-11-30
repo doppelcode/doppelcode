@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from doppelcode import cli  # noqa: E402
 from doppelcode.config import state_dir_name  # noqa: E402
-from doppelcode.project import DoppelError, Project, author_of  # noqa: E402
+from doppelcode.project import DoppelError, Project, author_of, same_path  # noqa: E402
 
 PY = ('GAIN = 0.973\n\n\ndef scale(x):\n    """Scale."""\n    return x * GAIN\n\n\n'
       'def detect(x):\n    return scale(x) > 1.5\n')
@@ -43,7 +43,9 @@ def tree(folder: Path) -> dict[str, bytes]:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b9_"))
+        # resolved: on Windows the temp folder may be an 8.3 short name (RUNNER~1 on GitHub Actions), and
+        # DoppelCode reports the long one
+        self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b9_")).resolve()
         self.orig, self.twin = self.tmp / "p", self.tmp / "tw"
         self.orig.mkdir()
         (self.orig / "m.py").write_text(PY, encoding="utf-8")
@@ -186,6 +188,75 @@ class TwinPrefixTests(Base):
         old = self.tmp / "obf_123abc"
         Project(self.orig, old).export()
         self.assertEqual(Project(self.orig).twin, old)
+
+
+def short_path(p: Path) -> str | None:
+    """The 8.3 short form of an existing path, or None where there is none (not Windows, 8.3 names disabled)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, len(buf)):
+        return None
+    return buf.value if buf.value.lower() != str(p).lower() else None
+
+
+class ShortPathTests(Base):
+    """A project (and its twin) reached by its 8.3 short name is the same project: no copy, no move."""
+
+    def setUp(self):
+        super().setUp()
+        self.long = self.tmp / "Long Project Folder"
+        self.long.mkdir()
+        (self.long / "m.py").write_text(PY, encoding="utf-8")
+        self.short = short_path(self.long)
+        if not self.short:
+            self.skipTest("no 8.3 short names here (not Windows, or disabled on this volume)")
+        self.twin = self.tmp / "Long Twin Folder"
+
+    def assert_same_project(self, *spellings: str) -> None:
+        for s in spellings:
+            proj = Project(s)
+            self.assertIsNone(proj.copy_of, s)
+            self.assertIsNone(proj.moved_from, s)
+            self.assertEqual(proj.root, self.long)
+            self.assertTrue(same_path(proj.twin, self.twin), (s, proj.twin))
+
+    def test_short_and_long_are_one_project(self):
+        code, out, err = run_cli(["export", self.short, "--out", str(self.twin)])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("copy", out + err)
+        self.assert_same_project(self.short, str(self.long))
+        twin_rel = Project(self.long).vault.baseline["m.py"]["twin"]
+        tw = self.twin / twin_rel
+        tw.write_bytes(tw.read_bytes() + b"\n\ndef added():\n    return 1\n")
+        code, out, err = run_cli(["check", str(self.long), "--no-compile"])
+        self.assertNotIn("copy", out + err)
+        self.assertNotIn("moved", out + err)
+        self.assertIn("round trip:  OK", out)
+        code, out, err = run_cli(["import", self.short])
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("copy", out + err)
+        self.assertIn("def added", (self.long / "m.py").read_text(encoding="utf-8"))
+        code, out, err = run_cli(["export", str(self.long)])            # the remembered twin, by its other name
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("copy", out + err)
+        self.assertNotIn("moved", out + err)
+        self.assert_same_project(self.short, str(self.long))
+
+    def test_vault_with_short_paths(self):
+        """A vault that stored the 8.3 spellings (another tool, an older version) still means this project."""
+        Project(self.long, self.twin).export()
+        vault_file = self.long / ".doppel" / "vault.json"
+        data = json.loads(vault_file.read_text(encoding="utf-8"))
+        data["project"], data["twin"] = self.short, short_path(self.twin)
+        self.assertTrue(data["twin"])
+        vault_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assert_same_project(self.short, str(self.long))
+        self.assertEqual(Project(self.long).twin, self.twin)             # resolved to the long form
+        rep = Project(self.long).export()                                # not "not created by DoppelCode"
+        self.assertEqual(rep.twin, self.twin)
+        self.assertEqual(Project(self.long).check(compile_check=False).roundtrip_failures, [])
 
 
 class InitTermsTests(Base):
