@@ -375,8 +375,8 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
 - DoppelCode reduces what an AI sees; it does not make code unreadable. Function signatures, call structure, control
   flow and well-known algorithms stay visible in the twin, and a capable model can often tell what a program
   does.
-- With the default scrub, the rest of the text in comments and strings stays visible, including words that are
-  parts of your names (for example a product name inside a message or a key string). Use hide for code whose
+- With the default `scrub`, the rest of the text in comments and strings stays visible, including words that are
+  parts of your names (for example a product name inside a message or a key string). Use `hide` for code whose
   comments or messages are sensitive.
 - Values are hidden only if you mark them (`secret_*`); `doppel secrets suggest` proposes candidates.
 - A withheld function cannot be edited by the AI: it describes the change in plain words and you apply it, or

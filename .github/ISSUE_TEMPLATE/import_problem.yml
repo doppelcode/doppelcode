@@ -1,0 +1,58 @@
+name: Import problem
+description: doppel import did not bring the AI's changes back as expected
+title: "[Import] "
+labels: ["import"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Do not paste your real code or real names here. Describe the problem with made-up names,
+        or report it privately via Security > Report a vulnerability.**
+
+  - type: input
+    id: version
+    attributes:
+      label: DoppelCode version
+      description: The output of `doppel --version`
+      placeholder: DoppelCode 0.7.0b5.post1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - C
+        - C++
+        - Python
+        - C#
+        - Java
+        - JavaScript / TypeScript
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: ai_change
+    attributes:
+      label: What the AI changed
+      description: The kind of edit in the twin (new function, renamed parameter, moved code, new file, ...), with made-up names
+    validations:
+      required: true
+
+  - type: textarea
+    id: import_output
+    attributes:
+      label: What doppel import printed
+      description: Remove real names and paths before pasting
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true

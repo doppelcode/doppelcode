@@ -1,0 +1,69 @@
+name: Leak found
+description: The twin shows a name or text from the original that DoppelCode should have replaced
+title: "[Leak] "
+labels: ["leak"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Do not paste your real code, real names or the leaked text here. Describe the pattern
+        with made-up names, or report it privately via Security > Report a vulnerability.**
+
+  - type: input
+    id: version
+    attributes:
+      label: DoppelCode version
+      description: The output of `doppel --version`
+      placeholder: DoppelCode 0.7.0b5.post1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - C
+        - C++
+        - Python
+        - C#
+        - Java
+        - JavaScript / TypeScript
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Config levels
+      description: Your `comments` and `strings` settings, and whether secret constants or withheld functions are set
+      placeholder: |
+        comments: scrub
+        strings: hide
+        secret constants: yes (secret_values)
+        withheld functions: no
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_leaked
+    attributes:
+      label: What leaked
+      description: >-
+        The kind of name or text (for example a function name inside a string, a file name, a comment word),
+        shown with made-up names
+      placeholder: "A class name inside a log message: \"MyWidget ready\" stays as is in the twin"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: how_found
+    attributes:
+      label: How found
+      options:
+        - doppel check
+        - Manual review of the twin
+        - Other
+    validations:
+      required: true
