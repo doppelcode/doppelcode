@@ -3,17 +3,57 @@
 from __future__ import annotations
 
 import argparse
+import io
+import json
+import os
 import sys
 from pathlib import Path
 
 from .config import (BUILD_NAME_MODES, COMMENT_MODES, DATA_MODES, LEGACY_STATE_DIR, STRING_MODES, set_config_value,
-                     state_dir_name, write_default_config)
+                     both_state_dirs, state_dir_name, write_default_config)
 from .project import DoppelError, Project, lookup
 
 
+def _identity_terms(root: Path) -> tuple[list[str], list[str]]:
+    """The OS user name and git user.name (and its words) as sensitive terms for init (0.7.0b9). Returns the
+    terms and those under 4 letters, which check and translate match as whole words only ('ted' must not flag
+    'tested'). Single letters (an initial) are left out."""
+    import contextlib
+    import getpass
+    import shutil
+    import subprocess
+    found: list[str] = []
+    with contextlib.suppress(Exception):
+        found.append(getpass.getuser())
+    git = shutil.which("git")
+    if git:
+        with contextlib.suppress(Exception):
+            r = subprocess.run([git, "config", "user.name"], cwd=root, capture_output=True, text=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            name = r.stdout.strip() if r.returncode == 0 else ""
+            if name:
+                found += [name] + [w for w in name.split() if w != name]
+    terms, short = [], []
+    for t in dict.fromkeys(t.strip() for t in found if len(t.strip()) >= 2):
+        terms.append(t)
+        if len(t) < 4:
+            short.append(t)
+    return terms, short
+
+
 def _cmd_init(args) -> int:
-    path = write_default_config(Path(args.project).resolve())
-    print(f"config: {path}")
+    from .config import state_dir_name
+    root = Path(args.project).resolve()
+    existed = (root / state_dir_name(root) / "config.json").exists()
+    terms, short = ([], []) if existed else _identity_terms(root)
+    path = write_default_config(root, terms)
+    print(f"config: {path}" + (" (already there, not changed)" if existed else ""))
+    if terms:
+        print("sensitive_terms: " + ", ".join(terms) + " (your OS user name and git user.name: check reports them "
+              "anywhere in the twin; edit the config to change the list)")
+    if short:
+        print("note: matched as whole words only (under 4 letters, so they do not match inside other words): "
+              + ", ".join(short))
     return 0
 
 
@@ -182,12 +222,31 @@ def _print_leaks(rep, args) -> None:
         top = files.most_common(5)
         print("  top files: " + ", ".join(f"{rel} {n}" for rel, n in top)
               + (f" (+{len(files) - len(top)} more files)" if len(files) > len(top) else ""))
-    limit = len(rep.leaks) if args.leaks_all else args.max_leaks
-    for leak in rep.leaks[:limit]:
+    # lines whose only leak is an author line are shown once per name below, not one by one
+    shown = [leak for leak, (_, _, items) in zip(rep.leaks, rep.leak_items)
+             if any(k != "author line" for k, _ in items)]
+    limit = len(shown) if args.leaks_all else args.max_leaks
+    for leak in shown[:limit]:
         print(f"  {leak}")
-    if len(rep.leaks) > limit:
-        print(f"  ... {len(rep.leaks) - limit} more (--leaks-all, or the file above). Words you accept, such as "
+    if len(shown) > limit:
+        print(f"  ... {len(shown) - limit} more (--leaks-all, or the file above). Words you accept, such as "
               'a public project name: "leak_allow" in .doppel/config.json')
+    if rep.author_lines:
+        print(f"  author lines ({sum(map(len, rep.author_lines.values()))}), by name:")
+        for who, where in sorted(rep.author_lines.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            print(f"    '{who}': {len(where)} line(s), first {where[0]}")
+        print("  To allow these names, add to .doppel/config.json:")
+        print('    "leak_allow": ' + json.dumps(rep.leak_allow_suggestion, ensure_ascii=False))
+        print('  or set "comments": "hide" to replace whole comments in the twin.')
+    if rep.source_name_parts:
+        print(f"  {rep.source_name_parts} line(s) of source files have parts of your names in comments or strings "
+              "('scrub' keeps that text). Fix: \"comments\": \"hide\" (and \"strings\": \"hide\") in "
+              ".doppel/config.json, then export again; or add words that may stay (a public product name) to "
+              "\"leak_allow\".")
+    if rep.build_name_parts:
+        print(f"  {rep.build_name_parts} line(s) of build files (Makefile, CMake) use parts of your names. Fix: "
+              "'export --build-names rename' (\"build_names\": \"rename\"), or \"leak_allow\" for words that may "
+              "stay.")
 
 
 def _cmd_check(args) -> int:
@@ -358,8 +417,74 @@ def _cmd_lookup(args) -> int:
     return 0 if lines else 1
 
 
+def _cmd_translate(args) -> int:
+    """Exit 0: no warnings; 3: warnings (printed to stderr, or in the JSON); 2: an error. Information (a common
+    English word that is part of a real name) is printed too, but alone it exits 0."""
+    import json
+    from .prompt import PromptTranslator
+    if args.stream:
+        return _translate_stream(args)
+    if args.text is not None:
+        text = args.text
+    elif args.file:
+        try:
+            text = Path(args.file).read_bytes().decode("utf-8-sig", errors="replace")
+        except OSError as e:
+            raise DoppelError(f"cannot read {args.file}: {e.strerror or e}")
+    else:
+        text = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
+    pt = PromptTranslator(Project(args.project))
+    res = pt.to_twin(text) if args.to_twin else pt.to_original(text)
+    out = sys.stdout.buffer
+    if args.json:
+        # ASCII only: the caller's console code page never matters
+        out.write((json.dumps(res.to_json(), ensure_ascii=True, indent=1) + "\n").encode("ascii"))
+    else:
+        out.write(res.text.encode("utf-8"))
+        if res.text and not res.text.endswith("\n"):
+            out.write(b"\n")
+        for w in res.warnings:
+            sys.stderr.write(f"{w.severity}: line {w.line}, column {w.column}: {w.kind.replace('_', ' ')}: "
+                             f"{w.text!r} - {w.detail}\n")
+    out.flush()
+    return 3 if res.leaks else 0
+
+
+def _translate_stream(args) -> int:
+    """``translate --to-original --stream``: a filter for a running AI agent's output. Reads stdin line by line
+    (UTF-8, undecodable bytes replaced), writes each line translated back to the real names as soon as it is
+    complete (UTF-8, flushed after every line), and ends with exit code 0 at the end of the input. Line ends are
+    kept as they came; a last line without a line end is translated at the end of the input. The mapping is read
+    once and stays in this process. Warnings are not printed: the output is the agent's text, nothing else."""
+    from .prompt import PromptTranslator
+    if not args.to_original:
+        raise DoppelError("--stream works with --to-original only")
+    if args.text is not None or args.file or args.json:
+        raise DoppelError("--stream reads stdin and writes plain text: it takes no --text, --file or --json")
+    pt = PromptTranslator(Project(args.project))
+    pt.rtr                                              # load the mapping before the first line arrives
+    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    first = True
+    try:
+        while True:
+            raw = inp.readline()
+            if not raw:
+                break
+            if first and raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]
+            first = False
+            out.write(pt.to_original(raw.decode("utf-8", errors="replace")).text.encode("utf-8"))
+            out.flush()
+    except BrokenPipeError:                             # the reader went away: nothing left to do
+        try:                                            # no second error when Python flushes stdout at exit
+            os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
+        except (OSError, ValueError, io.UnsupportedOperation):
+            pass
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="doppel", description="Create an obfuscated twin of a code project for AI agents, and sync edits back.")
+    ap = argparse.ArgumentParser(prog="doppel", description="Create a private twin of a code project for AI agents, and sync edits back.")
     from . import __version__
     ap.add_argument("--version", action="version", version=f"DoppelCode {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -368,9 +493,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("project")
     p.set_defaults(func=_cmd_init)
 
-    p = sub.add_parser("export", help="create or refresh the obfuscated twin")
+    p = sub.add_parser("export", help="create or refresh the twin")
     p.add_argument("project")
-    p.add_argument("--out", help="twin folder (default: remembered, or <parent>/obf_<hash>)")
+    p.add_argument("--out", help="twin folder (default: remembered, or <parent>/twin_<hash>)")
     p.add_argument("--force", action="store_true", help="overwrite un-imported twin changes")
     p.add_argument("--data", choices=DATA_MODES,
                    help="copy: put the data files the code reads (named in strings, or in folders named in "
@@ -444,9 +569,31 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p.set_defaults(func=_cmd_lookup)
 
+    p = sub.add_parser("translate", help="translate a request to the AI to the twin's names (with a leak check), "
+                                          "or the AI's reply back to the real names; writes nothing")
+    p.add_argument("project")
+    way = p.add_mutually_exclusive_group(required=True)
+    way.add_argument("--to-twin", action="store_true", help="real names -> twin names, and warn about leaks")
+    way.add_argument("--to-original", action="store_true", help="twin names -> real names")
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--text", help="the text (default: read from stdin)")
+    src.add_argument("--file", help="read the text from this file (UTF-8)")
+    p.add_argument("--json", action="store_true",
+                   help="print JSON: text, replacements (from, to, count), warnings (kind, text, position, line, "
+                        "column)")
+    p.add_argument("--stream", action="store_true",
+                   help="with --to-original: translate stdin line by line until it ends, flushing each line "
+                        "(for an AI agent's live output)")
+    p.set_defaults(func=_cmd_translate)
+
     args = ap.parse_args(argv)
     project = getattr(args, "project", None)
-    if project and state_dir_name(Path(project).resolve()) == LEGACY_STATE_DIR:
+    if project and both_state_dirs(Path(project).resolve()):
+        used = state_dir_name(Path(project).resolve())
+        print(f"warning: this project has both .doppel and .cobf; DoppelCode uses {used}"
+              f"{' (it has the vault)' if (Path(project).resolve() / used / 'vault.json').is_file() else ''}. "
+              "Keep one: move what you need into .doppel and delete .cobf.", file=sys.stderr)
+    elif project and state_dir_name(Path(project).resolve()) == LEGACY_STATE_DIR:
         print("note: this project still uses the .cobf folder from before the rename; DoppelCode reads it as it is. "
               "Rename it to .doppel (same content) when convenient: 'ren .cobf .doppel' (Windows) or "
               "'mv .cobf .doppel'.", file=sys.stderr)

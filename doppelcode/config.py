@@ -12,13 +12,19 @@ LEGACY_STATE_DIR = ".cobf"         # cobf <= 0.7.0b2: still read; rename it to .
 
 
 def state_dir_name(root: Path) -> str:
-    """.doppel, or the old .doppel folder of a project made with DoppelCode (until it is renamed)."""
-    if not (root / STATE_DIR).exists() and (root / LEGACY_STATE_DIR).is_dir():
+    """.doppel, or the old .cobf folder of a project made with cobf (until it is renamed). With both (a copy that
+    brought a .cobf folder next to a new .doppel, 0.7.0b9): the one with the vault; .doppel when both have one."""
+    new, old = root / STATE_DIR, root / LEGACY_STATE_DIR
+    if old.is_dir() and (not new.exists() or (not (new / "vault.json").is_file() and (old / "vault.json").is_file())):
         return LEGACY_STATE_DIR
     return STATE_DIR
 
+
+def both_state_dirs(root: Path) -> bool:
+    return (root / STATE_DIR).is_dir() and (root / LEGACY_STATE_DIR).is_dir()
+
 DEFAULT_CONFIG: dict = {
-    "twin_dir": None,                 # default: <parent>/obf_<hash6>
+    "twin_dir": None,                 # default: <parent>/twin_<hash6> (obf_<hash6> before 0.7.0b9)
     "c_extensions": [".c", ".h"],
     # build templates (*.cmake.in, *.h.in, *.pc.in) and packaging files (pyproject.toml, setup.cfg,
     # MANIFEST.in, requirements*.txt) are text: the twin needs them to build with the project's own tools
@@ -107,11 +113,15 @@ def load_config(root: Path) -> dict:
 AUTO_KEYS = ("rename_files", "keep_test_names")
 
 
-def write_default_config(root: Path) -> Path:
+def write_default_config(root: Path, sensitive_terms: list[str] | None = None) -> Path:
+    """Writes the defaults when there is no config yet; ``sensitive_terms`` prefills that key (init: the OS user
+    name and git user.name)."""
     path = root / state_dir_name(root) / "config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         data = {k: v for k, v in DEFAULT_CONFIG.items() if k not in AUTO_KEYS}
+        if sensitive_terms:
+            data["sensitive_terms"] = list(sensitive_terms)
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return path
 

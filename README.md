@@ -2,7 +2,7 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b5.post1 (public beta)
+**Version:** 0.7.0b9 (public beta)
 
 **Date:** 2026-11-30
 
@@ -25,6 +25,12 @@ pip install .                                    # or: install from source, in a
 doppel init   path/to/project                    # optional: writes .doppel/config.json with the defaults
 doppel export path/to/project --out path/to/twin # writes the twin
 ```
+
+On Windows, pip may say *The script doppel.exe is installed in '...\Scripts' which is not on PATH*. Then
+`doppel` is not found: add that folder to your user `Path` (Settings > System > About > Advanced system
+settings > Environment Variables; open a new terminal afterwards), or run every command as
+`py -m doppelcode ...` instead of `doppel ...`. The VS Code extension uses `py -m doppelcode` by itself
+when `doppel` is not found.
 
 1. Open **the twin folder, not the original**, in your agent (Claude Code, GitHub Copilot agent, Cursor,
    or paste it into a chat). The twin has an `AGENTS.md` / `CLAUDE.md` that tells the agent the rules.
@@ -100,16 +106,39 @@ works with it.
 
 ```
 python -m doppelcode init   <project>            # optional: write .doppel/config.json to tune policies
-python -m doppelcode export <project> [--out DIR] # create/refresh the twin (default <parent>/obf_<hash>)
+python -m doppelcode export <project> [--out DIR] # create/refresh the twin (default <parent>/twin_<hash>)
    ... point the AI agent at the twin folder, let it edit ...
 python -m doppelcode import <project>             # merge the AI's changes into the original
 python -m doppelcode check  <project> --objects   # round trip, leak scan, compile + machine-code compare
 python -m doppelcode lookup <project> fn_0005     # translate a name either way
+python -m doppelcode translate <project> --to-twin      # a request to the AI, in real names (stdin)
+python -m doppelcode translate <project> --to-original  # the AI's reply, back to the real names
 ```
 
 `import` performs a 3-way merge per file: the AI's changes are applied even if you edited the
 original in the meantime. Only overlapping edits produce `<file>.doppel-merge` (with conflict
 markers; the original is left untouched). `export` refuses to run until those are resolved.
+
+`init` writes the defaults, with your OS user name and git `user.name` (and its words) as
+`sensitive_terms`, so `check` reports them anywhere in the twin. A term under 4 letters (a user name
+`ted`) is matched as a whole word only, so it does not flag "tested"; `init` lists such terms. Longer
+terms match inside words too. An existing config is not changed.
+
+### Where the twin is, and copied or moved projects
+
+The twin goes where `--out` says, or `twin_dir` in the config, or else next to the project as
+`twin_<hash>` (before 0.7.0b9 the default name was `obf_<hash>`; an existing project keeps the twin it
+remembers, and an `obf_<hash>` folder from before is still used). The vault also records the project's own
+path:
+
+- **Moved** (the old folder is gone): the twin stays; `export` notes the move.
+- **Copied** with its `.doppel` folder (the old folder still has its own): the copy must not use the other
+  project's twin. `import` and `check` refuse until `export` has run in the copy, and that `export` writes a new
+  twin for it (`twin_<hash>` next to the copy, or `--out`) and leaves the other twin alone. A vault from before
+  0.7.0b9 has no recorded path: if its twin's default name belongs to another path, `export` says so; give
+  such a copy its own twin with `--out`.
+- A project that has both `.doppel` and an old `.cobf` folder uses the one with the vault (`.doppel` when both
+  have one) and every command warns until you keep only one.
 
 ### Review before applying (`--preview`)
 
@@ -140,6 +169,43 @@ writes the lines the AI did change in the file's code page when it can tell whic
 the output). Line ends do not take part in the merge: the AI adding LF lines to a CRLF file, or your editor
 saving the file again with one style, is not a change; changed lines take the original's style.
 
+### Writing to the AI in real names (`translate`)
+
+```
+python -m doppelcode translate <project> --to-twin     [--text TEXT | --file FILE] [--json]
+python -m doppelcode translate <project> --to-original [--text TEXT | --file FILE] [--json]
+python -m doppelcode translate <project> --to-original --stream     # a filter: stdin -> stdout, line by line
+```
+
+`--to-twin` translates a request you write with the project's real names to the names the AI sees in the
+twin; `--to-original` translates the AI's reply back. The text comes from stdin unless `--text` or `--file`
+gives it. Both read only `.doppel` and write nothing.
+
+`--to-original --stream` is a filter for an AI agent's live output (the VS Code extension's Agent panel uses
+it): it reads stdin line by line, writes each line translated as soon as it is complete (UTF-8, flushed
+after every line, line ends kept) and exits with 0 when stdin ends. It prints no warnings.
+
+- Whole identifiers only, case-sensitive: `sample_rate_hz` is one name, never `sample_rate` plus `_hz`.
+- A name that is a plain English word (`block`, `key`, `state`) is translated where the text is code (in
+  backticks, in a code fence, or next to code punctuation such as `block[i]`, `ctx->key`, `key(...)`); in prose
+  it stays a word, so "encrypt the first block" does not become "encrypt the v_0030 v_0008".
+- File paths, with `/` or `\`, follow the twin (`Utils/Utils_ReadWriteFile.c` -> `Utils/mod_0001.c`).
+- A withheld function becomes its `B_` id; its body and purpose line are never used.
+- Back to the original: the same reverse translator as `import`, so names the AI coined from a placeholder
+  (`fn_0005_checked`) come back as import restores them, `K_` names show the real value and `str_` / `cmt_`
+  ids the real text. Placeholder-style names the vault does not know stay as they are, with a warning.
+
+`--to-twin` warns, and never blocks, about: a sensitive term (`sensitive_terms`, the project folder name, the
+OS user name, git `user.name`), a number or text equal to a secret constant's value, a word or phrase that is
+part of a real name (`Falcon`, "sample rate"), an identifier-shaped word the vault does not know (it may be a
+real name the twin does not cover), and a real file path (absolute, or a project file the twin does not have).
+`leak_allow` silences a word. A single word of a real name that is also a common English word (`round`,
+`first`, `chain`) is reported as information, not as a warning: almost every request has such words, so they
+tell the AI little. A phrase that spells out a real name ("sample rate") stays a warning. Exit code 0 without
+warnings (information alone included), 3 with warnings (on stderr as `warning:` and `info:` lines, or in the
+JSON), 2 on an error. `--json` prints `text`, `replacements` (`from`, `to`, `count`) and `warnings` (`kind`,
+`severity` (`warning` or `info`), `text`, `position`, `line`, `column`, `length`, `detail`) in ASCII.
+
 ### Names the AI coins in DoppelCode's style
 
 AI models often name new things like the placeholders they see (`v_0048`, `fn_0017`, `"str_0013"`).
@@ -166,7 +232,9 @@ A renamed name gets its own alias in the vault and the twin file is rewritten wi
 vault and original agree from then on.
 
 `export` also writes `AGENTS.md` and `CLAUDE.md` into the twin root (unless the project has its
-own) asking the agent to give new things plain names; `import` ignores both files.
+own) asking the agent to give new things plain names, and a `.doppel-twin` marker, a small JSON file
+(`"doppelcode": "twin"`) that tools such as the VS Code extension use to know a twin folder. The marker names
+nothing of the project. `import` ignores all three files.
 
 ## Example (samples/aes_project)
 
@@ -177,6 +245,47 @@ void falcon_encrypt_block(                       void fn_0002(
     uint8_t block[FALCON_BLOCK_SIZE]);               uint8_t v_0008[M_0002]);
 #include "falcon_aes.h"                          #include "mod_0001.h"
 ```
+
+The names are gone, but with the default config the comments and strings still say "Falcon", and `check` says
+so. Copy `samples/aes_project` somewhere first (`export` writes `.doppel` into the project):
+
+```
+doppel export aes_project --out aes_twin
+doppel check  aes_project
+round trip:  OK
+leaks:       13 line(s) - full list in ...\aes_project\.doppel\leaks.txt
+  by kind:   name part 13
+  top files: src/main.c 8, Makefile 2, include/mod_0001.h 2, src/mod_0001.c 1
+  Makefile:1: name part 'falcon' in Falcon, name part 'link' in link
+  Makefile:7: name part 'falcon' in falcon_selftest
+  include/mod_0001.h:1: name part 'falcon' in Falcon
+  include/mod_0001.h:2: name part 'falcon' in Falcon
+  src/main.c:1: name part 'falcon' in Falcon, name part 'fips' in FIPS
+  src/main.c:8: name part 'falcon' in Falcon
+  src/main.c:54: name part 'falcon' in FalconLinkKey01
+  ...
+  11 line(s) of source files have parts of your names in comments or strings ('scrub' keeps that text). Fix:
+  "comments": "hide" (and "strings": "hide") in .doppel/config.json, then export again; or add words that may
+  stay (a public product name) to "leak_allow".
+  2 line(s) of build files (Makefile, CMake) use parts of your names. Fix: 'export --build-names rename'
+  ("build_names": "rename"), or "leak_allow" for words that may stay.
+compile:     2 C/C++ file(s), 0 twin-only error(s)
+```
+
+`check` exits with 1: the twin's comments still say `/* main.c - Falcon link self-test ... */`, and its strings
+`"Falcon telemetry frame #42: altitude=1200m"` and `"FalconLinkKey01"`. The fix: hide comments and strings, and
+rename the Makefile's `falcon_selftest` target, then export and check again:
+
+```
+doppel export aes_project --comments hide --strings hide --build-names rename
+doppel check  aes_project
+round trip:  OK
+leaks:       none
+compile:     2 C/C++ file(s), 0 twin-only error(s)
+```
+
+`check` exits with 0. The other way: list the words that may stay visible in `leak_allow`
+(`"leak_allow": ["Falcon", "FIPS", "encrypt", "decrypt", "link"]`); the comments and strings then stay as they are.
 
 ## Secret constants
 
@@ -321,7 +430,8 @@ acts as a guard ("never export dsp/") until declarations-only export (core modul
 | `keep_test_names` | `true` | in a pytest project, keep `test_*` / `Test*` names, `pytest_*` hooks and pytest's fixture names so the twin's tests run (the names are visible); `false` hides them |
 | `rename_words` | `[]` | extra words to rename everywhere |
 | `build_names` | `keep` | `rename`: in Makefiles / CMake files, words made of the project's name parts (`TARGET := falcon_selftest`) get `w_` aliases, so the build produces a renamed binary. With `keep`, `check` reports them as leaks. Set it with `export --build-names rename` |
-| `sensitive_terms` | `[]` | substrings that `check` reports if still present in the twin |
+| `sensitive_terms` | `[]` (`init`: your OS user name and git `user.name`) | words that `check` reports if still present in the twin (and `translate --to-twin` warns about): inside other words from 4 letters, as whole words under 4 |
+| `leak_allow` | `[]` | words and names `check` and `translate` accept (a public project name, a copyright holder); secret values and absolute paths are always reported |
 | `naming` | `kind` | `kind` (fn_/v_/T_/M_) or `opaque` (id_ for all) |
 
 Files that are not source, build or known text files are **not copied** to the twin (they may leak); add
@@ -347,6 +457,23 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
   paths in build and text files (toolchain folders, the source checkout) become `$(DOPPEL_PATH_0001)` in
   the twin and come back on import. Prose that spells a renamed name out ("read audio file" for
   `read_audio_file`) is listed under `hints:`; it does not fail the check (`hide` removes it).
+- **Parts of your names in comments and strings** (0.7.0b9): `scrub` replaces whole names, so
+  `/* Falcon link self-test */` or `"FalconLinkKey01"` stay. `check` reports such parts (4+ letters, used in
+  at least two of your names, `falcon` from `falcon_encrypt_block` and `FalconAesContext`) in comments and
+  strings of source files, as it does in build files. In comments and strings a part that is also a common
+  English word (`link`, `round`) is not reported on its own, unless it is one of your `sensitive_terms` or part
+  of the project's folder name: a codename such as `Atlas` or `Mercury` is always reported. Fix: `comments` /
+  `strings: hide`, or `leak_allow`.
+- **Author lines** (0.7.0b9): `Author:`, `@author`, `Created by`, `Written by`, `Copyright (c) <year> <name>`
+  and `__author__ = ...` lines left in the twin are leaks. `check` groups them by name (500 identical
+  copyright headers are one entry with a count) and prints a `"leak_allow": [...]` line to copy, or use
+  `comments: hide`.
+- **Import checks its snapshots** (0.7.0b9): `import` compares the AI's edits with the twin as DoppelCode wrote it
+  (`.doppel/twin_base`) and merges them against the original as of the last sync (`.doppel/base`). Each snapshot
+  has its hash in the vault. If one changed since (an agent with access to the project edited it), `import`
+  refuses and names the files. Delete a changed `twin_base` file and `import` rebuilds it from the base copy;
+  delete a changed `base` file and `import` writes the AI's version of that file next to the original
+  (`<file>.doppel-incoming`) for you to merge. A vault from before 0.7.0b9 gets the base hashes at its next export.
 - **Large projects:** `check` prints a leak summary (counts by kind, the top files, 30 examples, secret
   values and absolute paths first) and writes the full list to `.doppel/leaks.txt` (`--leaks-all` prints
   it). `"leak_allow": ["opus"]` accepts words such as a public project name; secret values and

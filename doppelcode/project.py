@@ -19,11 +19,22 @@ from . import (aliascheck, analyze, commentkeep, declare, encodingfix, headers, 
                strhide, toolchains, withhold)
 from .languages import LANGUAGES, is_code
 from .config import LEGACY_STATE_DIR, PROTECTION_KEYS, STATE_DIR, load_config, state_dir_name, path_matches, set_config_value, user_config
+from .english import COMMON_ENGLISH
 from .keepset import ALWAYS_KEEP, is_reserved
 from .translate import (COMMENT_PREFIX, STRING_ID_RE, STRING_PREFIX, WORD_RE, Translator, build_language_words,
                         name_parts, word_parts)
 
 CODE_KINDS = ("func", "type", "var", "macro")
+
+# The twin's marker (0.7.0b7): tools (the VS Code extension) know a twin folder by it. It says nothing about the
+# project: not its name, not its folder, not its vault.
+TWIN_MARKER = ".doppel-twin"
+TWIN_MARKER_TEXT = """{
+ "doppelcode": "twin",
+ "format": 1,
+ "note": "This folder is a DoppelCode twin: edit the code here, then import it in the original project."
+}
+"""
 
 # Written into the twin root for AI agents (Claude Code reads CLAUDE.md, most others AGENTS.md).
 AGENT_NOTE_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -136,8 +147,33 @@ PREVIEW_MANIFEST = ".doppel-preview.json"
 
 # Leak kinds, most serious first: secret values and absolute paths are always listed first and are never
 # suppressed by "leak_allow".
-LEAK_KINDS = ("secret value", "absolute path", "user name", "sensitive term", "renamed name", "name part",
-              "file name")
+LEAK_KINDS = ("secret value", "absolute path", "user name", "sensitive term", "author line", "renamed name",
+              "name part", "file name")
+
+# A line that names a person or a company as the code's author or owner, which comments: scrub keeps (0.7.0b9):
+# "Author: Jane Example", "@author Jane Example", "Created by", "Written by", "Copyright (c) 2020 Name", "Copyright 2019-2024 Name",
+# Python's __author__ = "Name".
+_YEARS = r"\d{4}(?:\s*[-\u2013,]\s*\d{4})*\s*,?"
+AUTHOR_LINE_RE = re.compile(
+    r"^[\s/*#;!'\"<>-]*(?:"
+    r"[@\\](?:authors?|maintainers?)\b\s*:?|(?:authors?|maintainers?)\s*:"
+    r"|(?:created|written|developed|maintained)\s+by\b\s*:?"
+    rf"|copyright\b\s*(?:(?:\(c\)|\u00a9)\s*(?:{_YEARS})?|{_YEARS})"
+    r"|__(?:author|maintainer|copyright)__\s*=\s*[rbuRBU]?['\"]"
+    r")\s*(?P<who>.*)", re.I)
+_AUTHOR_END_RE = re.compile(r"\s*(?:<|\(|,|;|\*/|-->|['\"]|\.\s|\s-\s|\s{2,}|$)")
+
+
+def author_of(line: str) -> str | None:
+    """The name an author / copyright line gives ('Jane Example'), or None."""
+    m = AUTHOR_LINE_RE.match(line)
+    if not m:
+        return None
+    who = m.group("who")
+    who = who[:_AUTHOR_END_RE.search(who).start()].strip(" .:*#")
+    if len(who) < 2 or not re.search(r"[^\W\d_]", who):
+        return None
+    return who if len(who) <= 60 else who[:57] + "..."
 
 
 @dataclass
@@ -148,6 +184,11 @@ class CheckReport:
     # (file, line, [(kind, text)]) of every leak line, most serious first (LEAK_KINDS order); line 0 = file name
     leak_items: list[tuple[str, int, list[tuple[str, str]]]] = field(default_factory=list)
     leaks_file: str = ""                                # the full list (.doppel/leaks.txt)
+    # author / copyright lines by the name they give: name -> ["file:line", ...] (0.7.0b9)
+    author_lines: dict[str, list[str]] = field(default_factory=dict)
+    leak_allow_suggestion: list[str] = field(default_factory=list)   # leak_allow with those names added
+    source_name_parts: int = 0          # lines with name parts in comments / strings of source files
+    build_name_parts: int = 0           # lines of build files with name parts
     warnings: list[str] = field(default_factory=list)   # setup advice (strings: scrub with protection on)
     compile_errors: list[str] = field(default_factory=list)
     compiled: int = 0
@@ -178,6 +219,17 @@ class Project:
         # a project made with cobf (the old name): its .cobf folder is used until it is renamed to .doppel
         self.legacy_state = state_dir_name(self.root) == LEGACY_STATE_DIR
         self._twin_override = Path(twin).resolve() if twin else None
+        # The vault records the project's own path (0.7.0b9). Found somewhere else: moved (the old folder has no
+        # vault any more; the twin stays) or copied with its .doppel folder (the old folder still has its vault;
+        # the copy must not export into, or import from, the other project's twin).
+        self.moved_from: str | None = None
+        self.copy_of: str | None = None
+        recorded = self.vault.data.get("project")
+        if self.vault.exists and recorded and os.path.normcase(recorded) != os.path.normcase(str(self.root)):
+            if any((Path(recorded) / d / "vault.json").is_file() for d in (STATE_DIR, LEGACY_STATE_DIR)):
+                self.copy_of = recorded
+            else:
+                self.moved_from = recorded
         self.auto_notes: list[str] = []          # defaults chosen from the project (printed by export)
         self._auto_done = False
 
@@ -186,13 +238,49 @@ class Project:
     def twin(self) -> Path:
         if self._twin_override:
             return self._twin_override
-        if self.vault.data.get("twin"):
-            return Path(self.vault.data["twin"])
+        remembered = self.vault.data.get("twin")
+        if remembered and not self.copy_of:
+            return Path(remembered)
         if self.cfg["twin_dir"]:
             p = Path(self.cfg["twin_dir"])
-            return (p if p.is_absolute() else self.root / p).resolve()
+            p = (p if p.is_absolute() else self.root / p).resolve()
+            if not (self.copy_of and remembered and os.path.normcase(str(p)) == os.path.normcase(remembered)):
+                return p
         tag = hashlib.sha1(str(self.root).lower().encode()).hexdigest()[:6]
-        return self.root.parent / f"obf_{tag}"
+        old = self.root.parent / f"obf_{tag}"          # the default name before 0.7.0b9
+        return old if old.is_dir() else self.root.parent / f"twin_{tag}"
+
+    def own_words(self) -> set[str]:
+        """The project's own words: sensitive_terms and the project folder name, whole and split into words
+        ('atlas_fw' -> atlas_fw, atlas, fw). A codename that is also an English word ('Atlas', 'Mercury', 'Light')
+        never gets the common-English exemption of check and translate."""
+        out: set[str] = set()
+        for t in list(self.cfg.get("sensitive_terms") or []) + [self.root.name]:
+            if t:
+                out.add(t.lower())
+                out |= word_parts(t)
+        return out
+
+    def _refuse_copy(self, what: str) -> None:
+        if self.copy_of:
+            raise DoppelError(f"this project is a copy of {self.copy_of} (its .doppel folder came along), so the "
+                              "twin it remembers belongs to that project. Run 'doppel export' here first: it "
+                              f"makes this project's own twin ({what} stopped).")
+
+    def _location_notes(self, twin: Path) -> list[str]:
+        """Export notes about a copied or moved project, and about a twin a vault from before 0.7.0b9 may share."""
+        if self.copy_of:
+            return [f"this project is a copy of {self.copy_of} (its .doppel folder came along): it gets its own "
+                    f"twin {twin}; the twin of {self.copy_of} is not touched"]
+        if self.moved_from:
+            return [f"the project moved from {self.moved_from}; its twin {twin} is kept"]
+        remembered = self.vault.data.get("twin")
+        m = re.fullmatch(r"(?:obf|twin)_([0-9a-f]{6})", Path(remembered).name) if remembered else None
+        if not self.vault.data.get("project") and m and m.group(1) != hashlib.sha1(
+                str(self.root).lower().encode()).hexdigest()[:6]:
+            return [f"the twin {remembered} was made for a project at another path. If this project is a copy, "
+                    "export it with --out NEW_FOLDER so it does not share that twin"]
+        return []
 
     # -- file discovery --------------------------------------------------
     def _mode_for(self, rel: str) -> str | None:
@@ -940,12 +1028,20 @@ class Project:
                             + (WITHHELD_NOTE + self._purpose_note(tr) if tr.withheld.count else ""),
                             encoding="utf-8")
             report.agent_notes.append(name)
-        self.vault.data["notes_twin"] = report.agent_notes
+        if TWIN_MARKER in outputs:
+            raise DoppelError(f"the project has its own {TWIN_MARKER}; DoppelCode needs that name to mark the twin")
+        marker = twin / TWIN_MARKER
+        self._check_twin_dest(marker)
+        marker.write_text(TWIN_MARKER_TEXT, encoding="utf-8")
+        # the notes and the marker are DoppelCode's: import never reads them as the AI's edits
+        self.vault.data["notes_twin"] = report.agent_notes + [TWIN_MARKER]
         _remove_empty_dirs(twin, self._inside_twin)
         if self.base_dir.exists():
             shutil.rmtree(self.base_dir)
         for f in files:
             self._write_base(f.rel, f.data)
+            if f.rel in new_baseline:
+                new_baseline[f.rel]["base_sha"] = sha(f.data)
         if self.twin_base_dir.exists():
             shutil.rmtree(self.twin_base_dir)
         for twin_rel, (f, data) in outputs.items():
@@ -964,6 +1060,8 @@ class Project:
         for e in events:
             e.update(time=stamp, session=session)
         events += [{"time": stamp, "event": "override", "session": session, "folder": o} for o in over]
+        self.auto_notes += self._location_notes(twin)
+        self.vault.data["project"] = str(self.root)
         report.released = list(self.vault.data.get("withheld_release", []))
         self.vault.data["withheld_release"] = []          # one session: the next export withholds them again
         self.vault.save()
@@ -1220,9 +1318,56 @@ class Project:
         p.write_bytes(data)
 
     # -- twin snapshots (the twin file as DoppelCode last wrote or accepted it) ---
+    @staticmethod
+    def _text_name_parts(text: str, mode: str, parts: set[str]) -> dict[int, set[tuple[str, str]]]:
+        """Line (as splitlines counts) -> name-part leaks in the comments and strings of a source file (0.7.0b9):
+        scrub keeps that text, so 'Falcon link self-test' or "FalconLinkKey01" tell the project's names."""
+        starts = [0]
+        for piece in text.splitlines(keepends=True):
+            starts.append(starts[-1] + len(piece))
+        out: dict[int, set[tuple[str, str]]] = {}
+        pos = 0
+        for t in lexer.tokenize(text, mode):
+            if t.kind in (lexer.COMMENT, lexer.STRING):
+                for m in WORD_RE.finditer(t.text):
+                    hit = word_parts(m.group(0)) & parts
+                    if hit:
+                        line = __import__("bisect").bisect_right(starts, pos + m.start())
+                        out.setdefault(line, set()).update(
+                            ("name part", f"name part '{p}' in {m.group(0)}") for p in hit)
+            pos += len(t.text)
+        return out
+
     @property
     def twin_base_dir(self) -> Path:
         return self.state_dir / "twin_base"
+
+    def _verify_snapshots(self) -> None:
+        """import works from two kinds of snapshots: the twin as DoppelCode wrote it (.doppel/twin_base, compared with
+        the AI's edits) and the original at the last sync (.doppel/base, the 3-way merge base). One that changed
+        since DoppelCode wrote it (an AI agent with access to the project edited it) could hide an edit or forge
+        one, so import refuses (0.7.0b9). Each snapshot is written together with its hash in the baseline
+        (twin_sha, base_sha); a vault from before base_sha has no base hash until its next export."""
+        state = self.state_dir.name
+        twin_changed, base_changed = [], []
+        for orig, b in self.vault.baseline.items():
+            p = self.twin_base_dir / b["twin"]
+            if p.is_file() and sha(p.read_bytes()) != b.get("twin_sha"):
+                twin_changed.append(f"{state}/twin_base/{b['twin']}")
+            p = self.base_dir / orig
+            if b.get("base_sha") and p.is_file() and sha(p.read_bytes()) != b["base_sha"]:
+                base_changed.append(f"{state}/base/{orig}")
+        if not (twin_changed or base_changed):
+            return
+        msg = (f"{len(twin_changed) + len(base_changed)} snapshot(s) in {state} changed since DoppelCode wrote them "
+               "(an AI agent may have edited them). import compares and merges with them, so it stops:\n  "
+               + "\n  ".join(sorted(twin_changed) + sorted(base_changed)))
+        if twin_changed:
+            msg += "\nDelete a changed twin_base file: import then rebuilds it from the original's base copy."
+        if base_changed:
+            msg += ("\nDelete a changed base file: import then cannot merge that file and writes the AI's version "
+                    "next to the original as <file>.doppel-incoming for you to merge.")
+        raise DoppelError(msg + " Keep AI agents out of the project folder (they work in the twin).")
 
     def _write_twin_base(self, twin_rel: str, data: bytes) -> None:
         p = self.twin_base_dir / twin_rel
@@ -1441,9 +1586,11 @@ class Project:
         ``only``: import only these original files (paths relative to the project)."""
         if not self.vault.exists:
             raise DoppelError("no vault found - run 'export' first")
+        self._refuse_copy("import")
         twin = self.twin
         if not twin.is_dir():
             raise DoppelError(f"twin folder not found: {twin}")
+        self._verify_snapshots()
         if preview is not None:
             if to is not None or dry_run or apply_deletes:
                 raise DoppelError("--preview cannot be combined with --to, --dry-run or --apply-deletes")
@@ -1587,6 +1734,7 @@ class Project:
             entry = baseline.setdefault(orig_rel, {"twin": twin_rel, "mode": mode})
             entry["twin_sha"] = twin_sha
             entry["orig_sha"] = sha(dest.read_bytes()) if dest.exists() else ""
+            entry["base_sha"] = sha(restored)
             if is_code(mode):
                 known_idents.update(t.text for t in lexer.tokenize(decode(data), mode)
                                     if t.kind == lexer.IDENT)
@@ -1668,6 +1816,8 @@ class Project:
     # -- check -----------------------------------------------------------
     def check(self, compile_check: bool = True, objects: bool = False) -> CheckReport:
         rep = CheckReport()
+        if self.vault.exists:
+            self._refuse_copy("check")
         if not self.vault.exists or not self.twin.is_dir():
             raise DoppelError("no twin yet - run 'export' first")
         files, skipped = self.scan()
@@ -1687,8 +1837,15 @@ class Project:
         renamed = {w for w in tr.words if len(w) >= 4 and w.lower() not in allow}
         terms = [t for t in [t.lower() for t in self.cfg["sensitive_terms"]] + (
             [self.root.name.lower()] if len(self.root.name) >= 4 else []) if t not in allow]
-        # The Windows user name only as a path segment, an e-mail or a handle (a user "root" or "eli" must
-        # not flag "rooted" or "delimiter").
+        # A sensitive term under 4 letters (a 3-letter user name) only as a whole word: 'ted' must not flag
+        # 'tested'. Longer terms anywhere in the line, as before.
+        term_rx = {t: re.compile(rf"(?<![^\W_]){re.escape(t)}(?![^\W_])") for t in terms if len(t) < 4}
+
+        def has_term(t: str, low: str) -> bool:
+            return bool(term_rx[t].search(low)) if t in term_rx else t in low
+
+        # The Windows user name only as a path segment, an e-mail or a handle (a user "root" or "ted" must
+        # not flag "rooted" or "tested").
         user_re = None
         with __import__("contextlib").suppress(Exception):
             user = getpass.getuser()
@@ -1706,15 +1863,22 @@ class Project:
         # Build files are also scanned for parts of renamed names ("falcon" in TARGET := falcon_selftest).
         kinds = self.vault.data["kinds"]
         parts = name_parts(w for w in tr.words if kinds.get(w) in CODE_KINDS) - allow
+        # comments and strings of source files: a part that is also a common English word ('link', 'round') says
+        # little on its own, as in 'translate' (0.7.0b7); 'falcon' does
+        text_parts = (parts - COMMON_ENGLISH) | (parts & self.own_words())
         orig_of = {b["twin"]: o for o, b in self.vault.baseline.items()}
         items_of: dict[tuple[str, int], set[tuple[str, str]]] = {}
         for rel, path in self._twin_files().items():
             build = self._has_hash_comments(orig_of.get(rel, rel))
-            hits = [rel] if any(t in rel.lower() for t in terms) else []
+            hits = [rel] if any(has_term(t, rel.lower()) for t in terms) else []
             if rel in excluded_twin:
                 continue
             mode = self.vault.baseline.get(orig_of.get(rel, ""), {}).get("mode")
-            for lineno, line in enumerate(decode(path.read_bytes()).splitlines(), 1):
+            text = decode(path.read_bytes())
+            src_parts = self._text_name_parts(text, mode, text_parts) if mode and is_code(mode) and text_parts else {}
+            if src_parts:
+                rep.source_name_parts += len(src_parts)
+            for lineno, line in enumerate(text.splitlines(), 1):
                 low = line.lower()
                 # C / C++: '#endif', '#include "config.h"' are not names, even when a Python file of the
                 # project has a variable 'endif' that got renamed (libopus: 2,236 false leak lines)
@@ -1726,9 +1890,16 @@ class Project:
                           for w in words if w in renamed}
                          | ({("name part", f"name part '{p}' in {w}") for w in words for p in word_parts(w) & parts}
                             if build else set())
-                         | {("sensitive term", t) for t in terms if t in low}
+                         | {("sensitive term", t) for t in terms if has_term(t, low)}
                          | ({("user name", "user name")} if user_re and user_re.search(line) else set())
-                         | {("absolute path", "absolute path " + m.group(0)[:60]) for m in ABS_PATH_RE.finditer(line)})
+                         | {("absolute path", "absolute path " + m.group(0)[:60]) for m in ABS_PATH_RE.finditer(line)}
+                         | src_parts.get(lineno, set()))
+                if build and any(k == "name part" for k, _ in found):
+                    rep.build_name_parts += 1
+                who = author_of(line)
+                if who and not any(a in who.lower() for a in allow):
+                    found.add(("author line", f"author line '{who}'"))
+                    rep.author_lines.setdefault(who, []).append(f"{rel}:{lineno}")
                 if found:
                     items_of.setdefault((rel, lineno), set()).update(found)
                 if phrases:
@@ -1753,6 +1924,9 @@ class Project:
                 for line, value in secretconst.leak_hits(decode(path.read_bytes()), lang, tr.secret_plan.scalars,
                                                          tr.secret_plan.arrays, tr.secret_plan.table_values):
                     items_of.setdefault((rel, line), set()).add(("secret value", f"secret value {value}"))
+        if rep.author_lines:
+            rep.leak_allow_suggestion = list(dict.fromkeys(list(self.cfg.get("leak_allow") or [])
+                                                           + sorted(rep.author_lines)))
         rank = {k: i for i, k in enumerate(LEAK_KINDS)}
         for (rel, lineno), found in sorted(items_of.items(), key=lambda kv: (
                 min(rank[k] for k, _ in kv[1]), kv[0][0], kv[0][1])):

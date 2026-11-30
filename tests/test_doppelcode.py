@@ -95,7 +95,12 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("memcpy", twin_text)  # library names untouched
         rep = proj.check(compile_check=False)
         self.assertEqual(rep.roundtrip_failures, [])
-        self.assertTrue(all("falcon" in leak.lower() for leak in rep.leaks))  # only prose/strings remain
+        # only parts of names in prose, strings and the Makefile remain (0.7.0b9 also scans source comments and
+        # strings: "Falcon link self-test", "FIPS-197"); never a renamed name itself
+        kinds = {k for _, _, items in rep.leak_items for k, _ in items}
+        self.assertIn("name part", kinds)
+        self.assertNotIn("renamed name", kinds)
+        self.assertTrue(any("falcon" in leak.lower() for leak in rep.leaks))
         self.assertEqual(proj.import_changes().changed, [])
         self.assertEqual(self.snapshot(self.orig), before)
 

@@ -11,7 +11,8 @@ What stays out of the public release, and why:
   pilot/             DeepSeek pilot material: copies of real projects, prompts and answers with local paths
   WS/                local VS Code workspaces
   BigProjectsTests/  large-project test copies, twins, builds and virtual environments
-  docs/              internal plans and handoffs (kept outside the repository)
+  docs/              internal plans and handoffs, except the files in DOCS_PUBLIC (an allow-list: a file added
+                     to docs/ later stays out until it is listed there)
   .doppel/, .cobf/, obf_*/   DoppelCode state (vaults hold real names; .cobf is the old name) and twins
   build/, dist/, *.egg-info, __pycache__   packaging and cache output
   tools/ai_session_sim.py                  needs msgobf (the message tool), which the release does not contain
@@ -36,6 +37,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # docs (plans, handoffs, pricing), DoppelCode state (.doppel, the old .cobf) and twins, caches, packaging output
 EXCLUDE = ["pilot/*", "WS/*", "BigProjectsTests/*", "docs/*", "*/.doppel/*", ".doppel/*", "*/.cobf/*", ".cobf/*", "obf_*/*", "*/obf_*/*",
            "*__pycache__*", "*.pyc", "build/*", "dist/*", "*.egg-info/*", "release/*", "tools/ai_session_sim.py"]
+
+# The only files under docs/ that are released (the README shows them). Everything else in docs/ stays out, so
+# a file added there later cannot go public by accident: list it here on purpose.
+DOCS_PUBLIC = {"docs/before_after.png"}
 
 # What must not appear in the release. The private names and paths (people, companies, local drives) are kept
 # OUTSIDE the repository, one per line, in --terms (default: ../.md/release_private_terms.txt), so this script
@@ -86,7 +91,8 @@ def private_res(terms_file: Path) -> list:
 def files() -> list[str]:
     out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
                          capture_output=True, text=True, check=True).stdout.splitlines()
-    return sorted(f for f in out if (ROOT / f).is_file() and not any(fnmatch.fnmatch(f, p) for p in EXCLUDE))
+    return sorted(f for f in out if (ROOT / f).is_file()
+                  and (f in DOCS_PUBLIC or not any(fnmatch.fnmatch(f, p) for p in EXCLUDE)))
 
 
 def scan(root: Path, patterns: list) -> list[str]:

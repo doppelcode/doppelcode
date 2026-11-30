@@ -143,7 +143,7 @@ class LeakReportTests(Base):
         self.assertIn("by kind:", out)
         self.assertIn("leaks.txt", out)
         self.assertLessEqual(sum(1 for l in out.splitlines() if l.startswith("  ") and ":" in l and "by kind" not in l
-                                 and "top files" not in l), 2)
+                                 and "top files" not in l and "Fix:" not in l), 2)
 
 
 class SuggestTests(Base):
@@ -268,8 +268,9 @@ class ImportedModuleKeyTests(Base):
         text = next(p for p in twin.rglob("*.py") if "importlib" in p.read_text(encoding="utf-8")).read_text(
             encoding="utf-8")
         # renamed like the import, not hidden as str_: the dotted name must be the twin's own package path.
-        # Which parts get an alias depends on the scan (the CI on Linux differed from Windows), so the test
-        # checks the folders the string names instead of one spelling.
+        # Which parts get an alias depends on the scan, which differs between Python 3.11 and 3.12+ (the CI
+        # failure looked like Linux vs Windows, but it was the Python version), so the test checks the folders the
+        # string names instead of one spelling.
         m = re.search(r'files\("([\w.]+)"\)', text)
         self.assertIsNotNone(m, text)
         dotted = m.group(1)

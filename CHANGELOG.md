@@ -1,6 +1,6 @@
 # Changelog
 
-**Version:** 1.5
+**Version:** 1.9
 **Date:** 2026-11-30
 **Scope:** One line per DoppelCode version since 0.4.0
 
@@ -16,6 +16,10 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.7.0b9 | 2026-11-30 | CLI fixes (task 1.64). `check` reports parts of your names in comments and strings of source files ("Falcon" in `/* Falcon link self-test */`, `"FalconLinkKey01"`), not only in build files, and author lines (`Author:`, `Created by`, `Copyright (c) <year> <name>`), grouped by name with a `leak_allow` line to copy. `init` puts your OS user name and git user.name into `sensitive_terms`. A project copied with its `.doppel` folder gets its own twin on export (import and check refuse until then); a moved one keeps its twin. `import` refuses when a snapshot in `.doppel/twin_base` changed. With both `.doppel` and `.cobf`, the one with the vault is used, with a warning. New default twin folder `twin_<hash>` (`obf_<hash>` twins keep working). `--help` says twin, not obfuscated. Publishing workflow: upload-artifact v7, download-artifact v8. Sensitive terms and the project name are reported even when they are common English words (a codename such as Atlas); sensitive terms under 4 letters (a 3-letter user name) are matched as whole words, and init adds them. `import` also refuses when a merge base in `.doppel/base` changed (hashes in the vault). |
+| 0.7.0b8 | 2026-11-30 | `translate --to-original --stream`: translates stdin line by line until it ends, UTF-8 in and out on every platform, flushed after every line, for the VS Code extension's Agent panel (an AI agent's live output with the real names). |
+| 0.7.0b7 | 2026-11-29 | `export` writes a `.doppel-twin` marker (JSON, nothing about the project) into the twin root, so tools know a twin folder without reading `AGENTS.md`; `import` ignores it. `translate` warnings get a `severity`: a single word of a real name that is also a common English word is `info` (reported, exit code 0), not `warning`. |
+| 0.7.0b6 | 2026-11-29 | `doppel translate --to-twin / --to-original`: a request to the AI written with the real names, translated to the twin's names (withheld functions as their `B_` id, paths as the twin has them) with a leak check (sensitive terms, secret values, parts of real names, identifiers the vault does not know, real paths), and the AI's reply translated back. Reads `.doppel` only, writes nothing; `--json` for the VS Code extension. |
 | 0.7.0b5.post1 | 2026-11-30 | Packaging only: PyPI publishing workflow, project links, license wording. No code changes. |
 | 0.7.0b5 | 2026-11-29 | Files that are not UTF-8: export no longer fails on a non-UTF-8 byte inside a function; import keeps the original's bytes on lines the AI's editor only re-encoded, and writes changed lines in the file's code page. Line ends no longer take part in the merge (a user's editor re-saving the AI's LF lines as CRLF made the next import conflict). |
 | 0.7.0b4 | 2026-11-28 | Import review: `import --preview DIR` writes the merged files to DIR and changes nothing; `import --from-preview DIR [--only FILE]` applies exactly what was previewed. |
