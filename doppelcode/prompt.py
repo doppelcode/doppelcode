@@ -148,8 +148,11 @@ class PromptTranslator:
             from .project import DoppelError
             raise DoppelError("no twin yet - run 'export' first")
         data = vault.data
-        self.kinds: dict[str, str] = data.get("kinds", {})
-        self.fwd: dict[str, str] = dict(vault.words)
+        # A5 (0.7.0b11): only the names the last export used; a name only in files that are ignored now (an
+        # old header) is neither translated nor shown as an example. Vaults from before keep every name.
+        active = set(data["active_words"]) if "active_words" in data else None
+        self.kinds: dict[str, str] = {w: k for w, k in data.get("kinds", {}).items() if active is None or w in active}
+        self.fwd: dict[str, str] = {w: a for w, a in vault.words.items() if active is None or w in active}
         self.dirs: dict[str, str] = dict(vault.dirs)
         # withheld functions: the B_ id, which the twin's stub carries (the function's real name stays here)
         self.withheld: dict[str, str] = {}

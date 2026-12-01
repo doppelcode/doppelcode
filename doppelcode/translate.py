@@ -105,14 +105,21 @@ def comment_placeholder(cid: str, original: str) -> str:
     """Placeholder in the file's own comment syntax, with the same number of lines as the original
     (keeps __LINE__ and diffs aligned)."""
     newlines = original.count("\n")
-    if original.startswith("#"):                  # Python, Makefile, CMake: line comments only
+    if original.startswith("<#"):                 # a PowerShell block comment (0.7.0b11)
+        return f"<# {cid}" + "\n" * newlines + " #>"
+    if original.startswith("#"):                  # Python, Makefile, CMake, scripts: line comments only
         return f"# {cid}"
+    if original[:3].lower() == "rem":             # batch (0.7.0b11): REM keeps its spelling
+        return f"{original[:3]} {cid}"
+    if original.startswith("::"):
+        return f":: {cid}"
     if original.startswith("//") and not newlines:
         return f"// {cid}"
     return f"/* {cid}" + "\n" * newlines + " */"
 
 
-_BUILD_PLACEHOLDER_RE = re.compile(r"#[ \t]*(cmt_\d{4,})(?!\d)")
+_BUILD_PLACEHOLDER_RE = re.compile(r"(#|::|(?<!\w)(?i:rem))[ \t]*(cmt_\d{4,})(?!\d)")
+_BLOCK_PLACEHOLDER_RE = re.compile(r"<#[ \t]*(cmt_\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*#>")
 _PART_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 # Parts too common in code to say anything about a project.
 _COMMON_PARTS = {
@@ -345,9 +352,32 @@ class Translator:
         return BUILD_WORD_RE.sub(one, s)
 
     def restore_build_comments(self, s: str) -> str:
+        """'# cmt_0001' (build files, scripts), 'REM cmt_0001' / ':: cmt_0001' (batch) and '<# cmt_0001 #>'
+        (PowerShell blocks) back to the comments they stand for; only when the stored comment has that form."""
         store = self.comment_store
-        return _BUILD_PLACEHOLDER_RE.sub(
-            lambda m: store[m.group(1)] if store.get(m.group(1), "").startswith("#") else m.group(0), s)
+        s = _BLOCK_PLACEHOLDER_RE.sub(
+            lambda m: store[m.group(1)] if store.get(m.group(1), "").startswith("<#") else m.group(0), s)
+
+        def one(m: re.Match) -> str:
+            orig = store.get(m.group(2), "")
+            lead = m.group(1).lower()
+            ok = orig.startswith("#") if lead == "#" else orig.lower().startswith(lead)
+            return orig if ok else m.group(0)
+        return _BUILD_PLACEHOLDER_RE.sub(one, s)
+
+    def script_text(self, s: str, kind: str) -> str:
+        """A script file (scriptcomments.script_kind): names translated as in text(), and with comments "hide"
+        its comments replaced by placeholders (0.7.0b11). The reverse is text() + restore_build_comments()."""
+        if not self.hide_comments:
+            return self.text(s)
+        from .scriptcomments import comment_spans
+        out, last = [], 0
+        for a, b in comment_spans(s, kind):
+            out.append(self.text(s[last:a]))
+            out.append(self._hide_comment(s[a:b]))
+            last = b
+        out.append(self.text(s[last:]))
+        return "".join(out)
 
     def c_source(self, src: str) -> str:
         return self.code_source(src, "c")

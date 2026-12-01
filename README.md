@@ -2,14 +2,14 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b10 (public beta)
+**Version:** 0.7.0b11 (public beta)
 
-**Date:** 2026-12-02
+**Date:** 2026-12-03
 
 DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
 writes a **twin** of your project: the same code with your names and file names replaced by placeholders.
-By default, whole comments are hidden (`comments: hide`) and names are replaced inside strings
-(`strings: scrub`); `strings: hide` replaces whole strings too. Optionally your tuned constants are hidden and your
+By default, comments are hidden in source, build and script files (`comments: hide`) and names are replaced
+inside strings (`strings: scrub`); `strings: hide` replaces whole strings too. Optionally your tuned constants are hidden and your
 core function bodies left out. The AI works only on the twin. `doppel import` merges its edits back into
 your original with the real names, and DoppelCode records what was sent to the AI, so you can show later
 which parts of your code an AI was given.
@@ -44,7 +44,7 @@ when `doppel` is not found.
 
 | Level | What the AI sees | Config |
 |---|---|---|
-| Names only | your code with names and file names replaced; whole comments hidden; names replaced inside strings (`scrub`); with `strings: hide`, whole strings replaced | default `comments: hide`, `strings: scrub`, `build_names: rename` |
+| Names only | your code with names and file names replaced; comments hidden in source, build and script files; names replaced inside strings (`scrub`); with `strings: hide`, whole strings replaced | default `comments: hide`, `strings: scrub`, `build_names: rename` |
 | + secret constants | tuned values and tables replaced by `K_` aliases with dummy values | `secret_symbols`, `secret_values`, `secret_files` |
 | + withheld functions | the signature only; the body stays on your PC | `core_functions`, `core_modules` |
 
@@ -63,7 +63,7 @@ These are small pilots with one model; they show the direction, not a guarantee.
 
 | Setting | Default | Why | To change |
 |---|---|---|---|
-| `comments` | `hide` | comments often say what the code is for, who wrote it and for whom; hiding them does not change how the twin builds or runs | `"comments": "scrub"` keeps comments with your names replaced (better AI answers, the comment text is visible to the AI) |
+| `comments` | `hide` | comments often say what the code is for, who wrote it and for whom; hiding them (in source, build and script files) does not change how the twin builds or runs | `"comments": "scrub"` keeps comments with your names replaced (better AI answers, the comment text is visible to the AI) |
 | `strings` | `scrub` | strings are data: hiding them changes what the twin does at runtime (curl's twin no longer recognises its own options; 603 of librosa's 1,957 tests fail). An agent that runs tests in the twin would then "fix" failures that exist only there, and import would bring those edits back | `"strings": "hide"` for projects whose messages or keys are sensitive; the twin may then behave differently at runtime |
 | `build_names` | `rename` | Makefile and CMake targets and options made of your names (`falcon_selftest`) would tell the AI your names | `"build_names": "keep"`. With `rename`, the twin's build options are renamed too (`-DCURL_USE_LIBPSL=OFF` is `-Dw_0688=OFF` in the twin): `doppel translate --to-twin` translates a configure command |
 
@@ -136,10 +136,24 @@ terms match inside words too. An existing config is not changed.
 
 ### Where the twin is, and copied or moved projects
 
-The twin goes where `--out` says, or `twin_dir` in the config, or else next to the project as
-`twin_<hash>` (before 0.7.0b9 the default name was `obf_<hash>`; an existing project keeps the twin it
-remembers, and an `obf_<hash>` folder from before is still used). The vault also records the project's own
-path:
+The twin goes where `--out` says, or `twin_dir` in the config, or into `twin_root` as `twin_<hash>`, or else
+next to the project as `twin_<hash>` (before 0.7.0b9 the default name was `obf_<hash>`; an existing project keeps
+the twin it remembers, and an `obf_<hash>` folder from before is still used).
+
+**A neutral twin folder** (0.7.0b11). The agent sees the twin's full path, and next to the project that path holds
+the names of the folders above it, which in a company often name a customer, a product or a team. Set a folder that
+says nothing, for all new twins of a project:
+
+```
+doppel init <project> --twin-root C:\doppel-twins        # or "twin_root" in .doppel/config.json
+```
+
+New twins then go to `C:\doppel-twins\twin_<hash>` (the hash says nothing about the project). A twin exported
+before stays where it is until you run `export --out <folder>\twin_<hash>` once. `check` prints a hint when the
+twin's path holds one of your `sensitive_terms` or a part of the project's folder name. `doppel init` prints the same
+tip until a `twin_root` is set; the default stays next to the project.
+
+The vault also records the project's own path:
 
 - **Moved** (the old folder is gone): the twin stays; `export` notes the move.
 - **Copied** with its `.doppel` folder (the old folder still has its own): the copy must not use the other
@@ -439,6 +453,7 @@ acts as a guard ("never export dsp/") until declarations-only export (core modul
 | `build_names` | `rename` | `rename`: in Makefiles / CMake files, words made of the project's name parts (`TARGET := falcon_selftest`) get `w_` aliases, so the build produces a renamed binary, and the build's own options are renamed too (configure the twin with the twin's names). With `keep`, `check` reports them as leaks. Set it with `export --build-names keep` |
 | `sensitive_terms` | `[]` (`init`: your OS user name and git `user.name`) | words that `check` reports if still present in the twin (and `translate --to-twin` warns about): inside other words from 4 letters, as whole words under 4 |
 | `accept_file_names` | `false` | `true`: you accept that the twin keeps your file and folder names (CMake builds, `rename_files: false`); `check` then reports them in one hint line instead of failing |
+| `twin_root` | (none) | a neutral folder for new twins (`<twin_root>/twin_<hash>`); see "Where the twin is". Set it with `init --twin-root` |
 | `leak_allow` | `[]` | words and names `check` and `translate` accept (a public project name, a copyright holder); secret values and absolute paths are always reported |
 | `naming` | `kind` | `kind` (fn_/v_/T_/M_) or `opaque` (id_ for all) |
 
@@ -462,8 +477,11 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
   `\\host\share` paths, which would make Windows connect to that host), the compiler is not run.
 - **Leak scan** also reports absolute paths, the project folder name and the Windows user name (as
   a path segment, an e-mail or a handle only, so a user `root` does not flag "rooted"). Absolute
-  paths in build and text files (toolchain folders, the source checkout) become `$(DOPPEL_PATH_0001)` in
-  the twin and come back on import. Prose that spells a renamed name out ("read audio file" for
+  paths in build, script and text files (toolchain folders, the source checkout) become `$(DOPPEL_PATH_0001)` in
+  the twin and come back on import, whatever user name they hold: since 0.7.0b11 also a quoted path with spaces
+  (`"C:\Program Files\Vendor Tools\bin"`, whole) and a path right after a compiler or linker option
+  (`-IC:/sdk/include`, `-LC:\lib`, `/LIBPATH:C:\lib`). `check` reports, as "absolute path", any that still
+  reaches the twin, for example in a source file's string. Prose that spells a renamed name out ("read audio file" for
   `read_audio_file`) is listed under `hints:`; it does not fail the check (`hide` removes it).
 - **Parts of your names in comments and strings** (0.7.0b9): `scrub` replaces whole names, so
   `/* Falcon link self-test */` or `"FalconLinkKey01"` stay. `check` reports such parts (4+ letters, used in
@@ -529,8 +547,13 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
   and fails until you accept it once with `"accept_file_names": true`; after that it prints one hint line.
 - In a pytest project, test names (`test_*`, `Test*`), `pytest_*` hooks and pytest's fixture names are kept so
   the twin's tests run; they are visible to the AI. `"keep_test_names": false` hides them.
-- Comments in shell, Perl and other script files (`.sh`, `.pl`, `.bat`, ...) are not hidden yet, even with
-  `comments: hide`; author lines and your names in them stay visible. `check` reports them.
+- Comments in script files (0.7.0b11): with `comments: hide`, shell, Perl, PowerShell, batch and other `#!` scripts
+  have their comments hidden too (`# cmt_0001`, `REM cmt_0001`, `:: cmt_0001`, `<# cmt_0001 #>`). The rules are
+  careful not to break a script the build runs, so some comments stay: trailing comments in Perl (`#` can be a
+  regex delimiter), comment-like lines inside heredocs and Perl's POD. `check` reports what stays. Other text
+  files (`.md`, `.yml`, `.txt`) are not code: their text stays, with your names replaced.
+- `translate` (0.7.0b11) maps only the names the last export used: a name that is only in a file you added to
+  `ignore` later is no longer translated or shown as an example (the vault keeps it for older twins).
 - Leak scans and pilot results reduce risk; they are not a proof that nothing leaks. Review `check` output.
 
 ## Tests

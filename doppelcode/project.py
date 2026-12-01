@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import pyparse
+from . import pyparse, scriptcomments
 from . import (aliascheck, analyze, commentkeep, declare, encodingfix, headers, languages, ledger, lexer, merge, pyharvest, secretconst,
                strhide, toolchains, withhold)
 from .languages import LANGUAGES, is_code
@@ -204,6 +204,7 @@ class CheckReport:
     kept_name_lines: int = 0
     kept_names_accepted: bool = False
     kept_names_why: str = ""
+    twin_path_words: list[str] = field(default_factory=list)   # A6: sensitive / project-name words in the twin's path
     comments_mode: str = ""             # the config's comments / strings policy, for check's advice
     strings_mode: str = ""
     warnings: list[str] = field(default_factory=list)   # setup advice (strings: scrub with protection on)
@@ -274,8 +275,22 @@ class Project:
             if not (self.copy_of and same_path(p, remembered)):
                 return p
         tag = hashlib.sha1(str(self.root).lower().encode()).hexdigest()[:6]
+        if self.cfg.get("twin_root"):                  # 0.7.0b11 (A6): a neutral folder for new twins
+            base = Path(os.path.expanduser(str(self.cfg["twin_root"])))
+            return ((base if base.is_absolute() else self.root / base) / f"twin_{tag}").resolve()
         old = self.root.parent / f"obf_{tag}"          # the default name before 0.7.0b9
         return old if old.is_dir() else self.root.parent / f"twin_{tag}"
+
+    def twin_path_words(self) -> list[str]:
+        """Sensitive terms and parts of the project name (3+ letters) in the twin's full path (A6): the agent sees
+        that path, and next to the project it holds the parent folders' names. Sorted, lower case."""
+        where = str(self.twin).lower()
+        words = {t.lower() for t in self.cfg.get("sensitive_terms") or [] if t and len(t) >= 3}
+        words |= {p for p in word_parts(self.root.name) if len(p) >= 3}
+        if len(self.root.name) >= 3:
+            words.add(self.root.name.lower())
+        found = sorted(w for w in words if w in where)
+        return [w for w in found if not any(w != o and w in o for o in found)]     # 'audiosequence', not 'audio' too
 
     def own_words(self) -> set[str]:
         """The project's own words: sensitive_terms and the project folder name, whole and split into words
@@ -937,6 +952,8 @@ class Project:
             out = tr.build_text(self._hide_abs_paths(text), self._is_cmake(f.rel))
         elif self._is_packaging(f.rel):
             out = tr.path_text(self._hide_abs_paths(text))
+        elif kind := scriptcomments.script_kind(f.rel, text):
+            out = tr.script_text(self._hide_abs_paths(text), kind)        # 0.7.0b11: script comments
         else:
             out = tr.text(self._hide_abs_paths(text))
         return tr.path(f.rel), encode(out)
@@ -955,7 +972,13 @@ class Project:
                 store[pid] = path
                 ids[path] = pid
             return f"$({pid})"
-        return ABS_PATH_RE.sub(hide, text)
+        out, last = [], 0
+        for a, b in abs_path_spans(text):
+            out.append(text[last:a])
+            out.append(hide(re.match(r"[\s\S]*", text[a:b])))
+            last = b
+        out.append(text[last:])
+        return "".join(out)
 
     def _has_hash_comments(self, rel: str) -> bool:
         """Makefile / CMake files: '#' line comments, hidden like code comments."""
@@ -1102,6 +1125,9 @@ class Project:
         self.vault.data["twin"] = str(twin)
         self.vault.data["baseline"] = new_baseline
         self.vault.data["twin_idents"] = sorted(twin_idents)
+        # 0.7.0b11 (A5): the names this export uses. Names only in files that are ignored now stay in the vault
+        # (import of older twins restores them) but translate no longer maps them or shows them in notes.
+        self.vault.data["active_words"] = sorted(tr.words)
         session = self.vault.new_name("s_", set())
         logged = {e.get("symbol") for e in ledger.read(self.state_dir) if e.get("kind") == "secret"}
         for alias in sorted({a for m in plan.files.values() for _, a in m.values()} - logged):
@@ -1875,6 +1901,7 @@ class Project:
     # -- check -----------------------------------------------------------
     def check(self, compile_check: bool = True, objects: bool = False) -> CheckReport:
         rep = CheckReport(comments_mode=self.cfg["comments"], strings_mode=self.cfg["strings"])
+        rep.twin_path_words = self.twin_path_words()
         if self.vault.exists:
             self._refuse_copy("check")
         if not self.vault.exists or not self.twin.is_dir():
@@ -1977,7 +2004,7 @@ class Project:
                              for p in word_parts(w) & text_parts} if build else set())
                          | {("sensitive term", t) for t in terms if has_term(t, low)}
                          | ({("user name", "user name")} if user_re and user_re.search(line) else set())
-                         | {("absolute path", "absolute path " + m.group(0)[:60]) for m in ABS_PATH_RE.finditer(line)}
+                         | {("absolute path", "absolute path " + line[a:b][:60]) for a, b in abs_path_spans(line)}
                          | src_parts.get(lineno, set()))
                 if build and any(k == "name part" for k, _ in found):
                     rep.build_name_parts += 1
@@ -2597,10 +2624,28 @@ def kinds_ok(kind: str | None) -> bool:
 
 
 ABS_PATH_ID_RE = re.compile(r"\$\(((?:DOPPEL|COBF)_PATH_\d{4,})\)")
-ABS_PATH_RE = re.compile(r"(?<![\w%])[A-Za-z]:(?:\\\\|\\|/)[^\s\"'<>|]+"         # C:\x, C:\\x, C:/x; not "%s://"
+# 0.7.0b11 (A4): also right after a compiler / linker option ('-IC:/sdk/include', '-LC:\\lib', '/IC:\\x',
+# '/LIBPATH:C:\\x', '-isystemC:/x'), which a word character before it used to hide
+_OPT = r"(?:(?<=-I)|(?<=-L)|(?<=/I)|(?<=-isystem)|(?<=/LIBPATH:)|(?<![\w%]))"
+ABS_PATH_RE = re.compile(_OPT + r"[A-Za-z]:(?:\\\\|\\|/)[^\s\"'<>|]+"         # C:\x, C:\\x, C:/x; not "%s://"
                          # \\host\share; a host starts with a letter or digit ("\\$\\(" is a CMake regex)
                          r"|(?<![\w\\])\\{2}(?:\\{2})?[A-Za-z0-9][A-Za-z0-9._$-]*\\{1,2}[^\s\"'<>|]+"
                          r"|(?<![\w.])/(?:home|Users|mnt|media)/[^\s\"'<>|]+")       # /home/user
+# A quoted absolute path, spaces included up to the closing quote ("C:\\Program Files\\Vendor Tools\\bin"):
+# before 0.7.0b11 only the part before the first space was hidden, and the rest reached the twin.
+ABS_QUOTED_RE = re.compile(r"(?<=\")(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9]|/(?:home|Users|mnt|media)/)[^\"\n]*?\s[^\"\n]*(?=\")"
+                           r"|(?<=')(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9]|/(?:home|Users|mnt|media)/)[^'\n]*?\s[^'\n]*(?=')")
+
+
+def abs_path_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of every absolute path in a text: quoted ones with spaces first, then the rest (A4)."""
+    spans = [m.span() for m in ABS_QUOTED_RE.finditer(text)]
+    for m in ABS_PATH_RE.finditer(text):
+        if not any(a <= m.start() < b for a, b in spans):
+            spans.append(m.span())
+    return sorted(spans)
+
+
 _PP_DIRECTIVE_RE = re.compile(r'^[ \t]*#[ \t]*\w+(?:[ \t]*(?:<[^>\n]*>|"[^"\n]*"))?')
 _INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*(?:include|include_next|import|embed)[ \t]*([<"][^>"\n]+[>"])', re.M)
 

@@ -48,6 +48,11 @@ def _cmd_init(args) -> int:
     terms, short = ([], []) if existed else _identity_terms(root)
     path = write_default_config(root, terms)
     print(f"config: {path}" + (" (already there, not changed)" if existed else ""))
+    if args.twin_root:
+        folder = Path(args.twin_root).expanduser().resolve()
+        set_config_value(root, "twin_root", str(folder))
+        print(f"twin_root: {folder} (new twins go to {folder / 'twin_<hash>'}; a twin exported before stays where "
+              "it is until 'export --out')")
     if terms:
         print("sensitive_terms: " + ", ".join(terms) + " (your OS user name and git user.name: check reports them "
               "anywhere in the twin; edit the config to change the list)")
@@ -58,6 +63,13 @@ def _cmd_init(args) -> int:
         print('defaults:  comments are hidden in the twin ("comments": "scrub" keeps them, with your names replaced); '
               'strings are scrubbed - for projects with sensitive strings choose "strings": "hide" (the twin may then '
               'behave differently at runtime, and its tests may fail where the original passes)')
+    from .config import user_config
+    if not args.twin_root and not user_config(root).get("twin_root"):
+        # 0.7.0b11 (A6): a tip only; the twin still goes next to the project by default
+        example = "C:\\doppel-twins" if os.name == "nt" else "~/doppel-twins"
+        print(f"tip:       the AI sees the twin's folder path, and next to the project it shows the names of the "
+              f"folders above it. For a neutral folder: doppel init {args.project} --twin-root {example} (new twins "
+              "then go to <folder>/twin_<hash>)")
     return 0
 
 
@@ -288,6 +300,11 @@ def _cmd_check(args) -> int:
         for hint in rep.hints[:shown]:
             print(f"  {hint}")
     _print_part_hints(rep)
+    if rep.twin_path_words:
+        print(f"hints:       the twin's folder path holds {', '.join(rep.twin_path_words)} (sensitive terms or "
+              "parts of the project name); the agent sees this path. Use a neutral folder: \"twin_root\" in "
+              ".doppel/config.json (or 'doppel init --twin-root <folder>'), then 'doppel export --out "
+              "<folder>/twin_<hash>' once.")
     if rep.kept_name_words:
         words = list(rep.kept_name_words.items())
         names = ", ".join(f"{w} ({n})" for w, n in words[:10]) + (", ..." if len(words) > 10 else "")
@@ -540,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("init", help="write a default .doppel/config.json")
     p.add_argument("project")
+    p.add_argument("--twin-root", help="a neutral folder for new twins (twin_<hash> inside it): the agent sees the "
+                                       "twin's path. Saved in .doppel/config.json as twin_root")
     p.set_defaults(func=_cmd_init)
 
     p = sub.add_parser("export", help="create or refresh the twin")

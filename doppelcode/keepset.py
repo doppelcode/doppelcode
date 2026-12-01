@@ -80,7 +80,12 @@ wcslen wcscpy wcscmp wprintf fwprintf swprintf
 # gnu_printf, and the compiler no longer checked its printf-style functions)
 FORMAT_ARCHETYPES = frozenset("printf scanf strftime strfmon gnu_printf gnu_scanf gnu_strftime ms_printf ms_scanf "
                               "ms_strftime NSString CFString".split())
-ALWAYS_KEEP = C_KEYWORDS | C_STDLIB | FORMAT_ARCHETYPES
+# GCC / Clang attribute names (0.7.0b11): in __attribute__((format(printf, 1, 2))) or ((unused)) they are the
+# compiler's words; a twin that renamed 'format' lost the attribute (only when no harvested header knew it)
+ATTRIBUTE_NAMES = frozenset("format format_arg noreturn unused used aligned packed deprecated visibility weak section "
+                            "always_inline noinline cold hot nonnull returns_nonnull warn_unused_result sentinel "
+                            "constructor destructor may_alias fallthrough nonstring access alloc_size".split())
+ALWAYS_KEEP = C_KEYWORDS | C_STDLIB | FORMAT_ARCHETYPES | ATTRIBUTE_NAMES
 
 
 def is_reserved(name: str) -> bool:

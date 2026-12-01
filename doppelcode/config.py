@@ -25,6 +25,8 @@ def both_state_dirs(root: Path) -> bool:
 
 DEFAULT_CONFIG: dict = {
     "twin_dir": None,                 # default: <parent>/twin_<hash6> (obf_<hash6> before 0.7.0b9)
+    "twin_root": None,                # 0.7.0b11: a neutral folder for new twins: <twin_root>/twin_<hash6> (the agent
+                                      # sees the twin's path; next to the project it shows the parent folders' names)
     "c_extensions": [".c", ".h"],
     # build templates (*.cmake.in, *.h.in, *.pc.in) and packaging files (pyproject.toml, setup.cfg,
     # MANIFEST.in, requirements*.txt) are text: the twin needs them to build with the project's own tools
