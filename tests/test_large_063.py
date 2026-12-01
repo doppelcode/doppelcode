@@ -135,7 +135,7 @@ class LeakReportTests(Base):
         import io
         from contextlib import redirect_stdout
         from doppelcode import cli
-        orig, _ = self.project(self.FILES, {"rename_files": True})
+        orig, _ = self.project(self.FILES, {"rename_files": True, "comments": "scrub", "build_names": "keep"})
         buf = io.StringIO()
         with redirect_stdout(buf):
             cli.main(["check", str(orig), "--no-compile", "--max-leaks", "2"])
@@ -143,7 +143,9 @@ class LeakReportTests(Base):
         self.assertIn("by kind:", out)
         self.assertIn("leaks.txt", out)
         self.assertLessEqual(sum(1 for l in out.splitlines() if l.startswith("  ") and ":" in l and "by kind" not in l
-                                 and "top files" not in l and "Fix:" not in l), 2)
+                                 and "top files" not in l and "Fix:" not in l
+                                 and "name parts by word" not in l and "leak_allow" not in l
+                                 and "Words that may stay" not in l), 2)
 
 
 class SuggestTests(Base):

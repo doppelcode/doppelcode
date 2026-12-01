@@ -54,6 +54,10 @@ def _cmd_init(args) -> int:
     if short:
         print("note: matched as whole words only (under 4 letters, so they do not match inside other words): "
               + ", ".join(short))
+    if not existed:
+        print('defaults:  comments are hidden in the twin ("comments": "scrub" keeps them, with your names replaced); '
+              'strings are scrubbed - for projects with sensitive strings choose "strings": "hide" (the twin may then '
+              'behave differently at runtime, and its tests may fail where the original passes)')
     return 0
 
 
@@ -187,9 +191,11 @@ def _cmd_import(args) -> int:
         print("The AI wrote names in DoppelCode's alias style that would come back as the wrong real names:")
         for item in rep.alias_open:
             print(f"  {item}")
-        print("Give each one a real name with --rename OLD=new (e.g. --rename v_0048=nonce), keep it with "
-              "--accept OLD, or accept all with --accept, then run import again."
-              + (f" Saved to {rep.review_file}" if rep.review_file else ""))
+        print("Each line above is the twin's line. A use of an existing name (a field, a function) is fine: keep "
+              "it with --accept. A new thing the AI named in the alias style needs its own name: --rename OLD=new "
+              "(e.g. --rename v_0048=nonce). Then run import again. To keep all of them as they are:")
+        print(f'  doppel import "{args.project}" --accept {" ".join(rep.alias_tokens)}'
+              + (f"   (also in {rep.review_file})" if rep.review_file else ""))
     if rep.preview_dir is not None:
         print(f"preview:   {len(rep.preview_files)} file(s) written to {rep.preview_dir} (same relative paths). "
               "Nothing in the project or the twin was changed. Apply with: doppel import <project> "
@@ -239,14 +245,33 @@ def _print_leaks(rep, args) -> None:
         print('    "leak_allow": ' + json.dumps(rep.leak_allow_suggestion, ensure_ascii=False))
         print('  or set "comments": "hide" to replace whole comments in the twin.')
     if rep.source_name_parts:
-        print(f"  {rep.source_name_parts} line(s) of source files have parts of your names in comments or strings "
-              "('scrub' keeps that text). Fix: \"comments\": \"hide\" (and \"strings\": \"hide\") in "
-              ".doppel/config.json, then export again; or add words that may stay (a public product name) to "
-              "\"leak_allow\".")
+        fixes = [f'"{k}": "hide"' for k, mode in (("comments", rep.comments_mode), ("strings", rep.strings_mode))
+                 if mode and mode != "hide"] or ['"comments": "hide"', '"strings": "hide"']
+        where = " or ".join(k for k, mode in (("comments", rep.comments_mode), ("strings", rep.strings_mode))
+                            if mode != "hide") or "comments or strings"
+        print(f"  {rep.source_name_parts} line(s) of source files have parts of your names in {where} "
+              f"('scrub' keeps that text). Fix: {' and '.join(fixes)} in .doppel/config.json, then export again"
+              + (" (with strings hidden, the twin may behave differently at runtime)"
+                 if rep.strings_mode != "hide" else "")
+              + "; or add words that may stay (a public product name) to \"leak_allow\".")
     if rep.build_name_parts:
         print(f"  {rep.build_name_parts} line(s) of build files (Makefile, CMake) use parts of your names. Fix: "
               "'export --build-names rename' (\"build_names\": \"rename\"), or \"leak_allow\" for words that may "
               "stay.")
+    if rep.part_leak_words:
+        words = list(rep.part_leak_words.items())
+        print(f"  name parts by word: {sum(n for _, n in words)} line(s) from {len(words)} word(s): "
+              + ", ".join(f"{w} ({n})" for w, n in words[:12]) + (", ..." if len(words) > 12 else ""))
+        print("  Words that may stay (a public product name): add to .doppel/config.json:")
+        print('    "leak_allow": ' + json.dumps(rep.part_leak_allow, ensure_ascii=False))
+
+
+def _print_part_hints(rep) -> None:
+    """Name parts that are common or technical words (0.7.0b10): one line, by word."""
+    if rep.part_hint_words:
+        words = list(rep.part_hint_words.items())
+        print(f"hints:       name parts that are common or technical words, not counted as leaks: "
+              + ", ".join(f"{w} ({n})" for w, n in words[:12]) + (", ..." if len(words) > 12 else ""))
 
 
 def _cmd_check(args) -> int:
@@ -262,6 +287,26 @@ def _cmd_check(args) -> int:
               f"kept by 'scrub'; 'hide' removes them){'' if shown == len(rep.hints) else ', e.g.:'}")
         for hint in rep.hints[:shown]:
             print(f"  {hint}")
+    _print_part_hints(rep)
+    if rep.kept_name_words:
+        words = list(rep.kept_name_words.items())
+        names = ", ".join(f"{w} ({n})" for w, n in words[:10]) + (", ..." if len(words) > 10 else "")
+        if rep.kept_names_accepted:
+            print(f"hints:       file and folder names stay in the twin ({rep.kept_names_why}; accepted): "
+                  f"{len(words)} name(s), {rep.kept_name_lines} line(s) - {names}")
+        else:
+            build = ("the CMake build" if "CMake" in rep.kept_names_why else "the build")
+            print(f"file names:  File names kept for {build}: {len(words)} files and folders - the AI sees your "
+                  f"file names ({rep.kept_names_why}; {rep.kept_name_lines} line(s): {names})")
+            print("  The AI sees these names. They are kept so the project's own build finds its files. Fine for "
+                  "this project? Add \"accept_file_names\": true to .doppel/config.json (check then shows one hint "
+                  "line). Otherwise rename files whose names say too much, or set \"rename_files\": true if the "
+                  "build does not compute file paths. The lines: the leaks file above.")
+    if rep.ignore_hint:
+        print(f"hints:       {len(rep.ignore_hint)} IDE project or backup file(s) are not ignored "
+              f"({', '.join(rep.ignore_hint[:5])}{', ...' if len(rep.ignore_hint) > 5 else ''}): they can hold "
+              "absolute paths, toolchain and workspace names, or older code. Add to \"ignore\" in "
+              ".doppel/config.json: " + json.dumps(rep.ignore_hint_patterns))
     if rep.unsafe_includes:
         print("compile:     NOT RUN - the twin includes files outside itself (possible attack, e.g. a network "
               "share that would receive your Windows login):")
@@ -279,6 +324,10 @@ def _cmd_check(args) -> int:
             print(line)
         for err in rep.compile_errors:
             print(err)
+        if rep.compile_errors and proj.cfg.get("build_names") == "rename":
+            print('  If the twin fails because build names were renamed (targets, options, -D flags), switch back '
+                  'with "build_names": "keep" in .doppel/config.json and export again (check then reports the '
+                  'names your build files show).')
         for item in rep.not_checked:
             print(f"  NOT CHECKED {item}")
         if rep.not_checked:

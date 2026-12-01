@@ -30,7 +30,7 @@ import subprocess
 from dataclasses import dataclass, field
 
 from . import strhide
-from .english import COMMON_ENGLISH
+from .english import is_common_word
 from .keepset import ALWAYS_KEEP, is_reserved
 from .translate import _BUILD_EXTS, _COMMON_PARTS, COMMENT_ID_RE, STRING_ID_RE, comment_body, name_parts
 from .secretconst import TEXT_NUM_RE, num_value
@@ -202,6 +202,9 @@ class PromptTranslator:
 
     # -- sensitive terms ------------------------------------------------------------------------------------
     def _terms(self) -> list[tuple[str, re.Pattern]]:
+        """(label, pattern). The project folder name is information when it is made of common or technical
+        words (0.7.0b10, see Project.generic_project_name): its label then starts with 'the project folder name
+        (common words)'."""
         out: list[tuple[str, re.Pattern]] = []
         cfg = self.project.cfg
         for t in cfg.get("sensitive_terms") or []:
@@ -211,7 +214,8 @@ class PromptTranslator:
                 out.append((f"sensitive term '{t}'", re.compile(rx, re.I)))
         root = self.project.root.name
         if len(root) >= 4 and root.lower() not in self.allow:
-            out.append(("the project folder name", re.compile(rf"(?<![A-Za-z0-9]){re.escape(root)}(?![A-Za-z0-9])", re.I)))
+            out.append(("the project folder name" + (" (common words)" if self.project.generic_project_name() else ""),
+                        re.compile(rf"(?<![A-Za-z0-9]){re.escape(root)}(?![A-Za-z0-9])", re.I)))
         people: list[tuple[str, str]] = []
         with contextlib.suppress(Exception):
             people.append(("the OS user name", getpass.getuser()))
@@ -347,8 +351,9 @@ class PromptTranslator:
                 continue
             if looks_like_identifier(tok):
                 prose.clear()
+                # the project folder name is reported once, as the project name (below), not as an identifier too
                 if not (tok in self.kept or tok in self.twin_names or ALIAS_LIKE_RE.fullmatch(tok)
-                        or tok in ALWAYS_KEEP or is_reserved(tok)):
+                        or tok in ALWAYS_KEEP or is_reserved(tok) or tok.lower() == self.project.root.name.lower()):
                     hit = sorted({p for p in name_words(tok) if p in self.parts})
                     warn("unknown_identifier", start, end,
                          "not in the vault: it may be a real name the twin does not cover"
@@ -357,7 +362,7 @@ class PromptTranslator:
             low = tok.lower()
             if low in self.parts and low not in self.allow:
                 ex = self.part_example.get(low, "")
-                common = (low in COMMON_ENGLISH or low in _COMMON_PARTS) and low not in self.own
+                common = is_common_word(low) and low not in self.own
                 warn("name_part", start, end,
                      (f"part of real names (e.g. {ex})" if ex else "part of real names")
                      + ("; a common English word" if common else ""), "info" if common else "warning")
@@ -365,7 +370,7 @@ class PromptTranslator:
             self._phrase(prose, warn)
         for term, rx in self._terms():
             for m in rx.finditer(text):
-                warn("sensitive_term", m.start(), m.end(), term)
+                warn("sensitive_term", m.start(), m.end(), term, "info" if term.endswith("(common words)") else "warning")
         for body in secret_texts:
             for m in re.finditer(re.escape(body), text):
                 warn("secret_value", m.start(), m.end(), "equal to a secret text constant (K_)")
@@ -391,7 +396,11 @@ class PromptTranslator:
             seq = tuple(w for w, _, _ in prose[-n:])
             name = self.phrases.get(seq)
             if name:
-                warn("name_part", prose[-n][1], prose[-1][2], f"spells out part of the real name {name}")
+                # every word common or technical, none the project's own ("return value" from return_value0):
+                # information (0.7.0b10); "goertzel detect" stays a warning
+                common = all(is_common_word(w) and w not in self.own for w in seq)
+                warn("name_part", prose[-n][1], prose[-1][2], f"spells out part of the real name {name}"
+                     + ("; common words only" if common else ""), "info" if common else "warning")
                 del prose[:]
                 return
 

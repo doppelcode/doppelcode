@@ -60,6 +60,7 @@ class Finding:
     kind: str           # "declares" | "unknown" | "string"
     meaning: str | None  # what the alias means in the vault (None: not in the vault)
     value: str | None = None   # "secret": the literal that replaced the alias
+    code: str = ""             # the twin line, stripped (0.7.0b10: the message shows the exact line)
 
     def describe(self) -> str:
         where = f"{self.rel}:{self.line}"
@@ -70,15 +71,16 @@ class Finding:
             return (f"{where}: {self.token} is a secret constant the AI replaced by the literal {self.value} - "
                     f"--accept {self.token} takes {self.value}, --rename {self.token}=@keep keeps the secret, "
                     f"--rename {self.token}=@secret takes {self.value} and marks it secret")
+        line = f"  (line: {self.code})" if self.code else ""
         if self.kind == "declares":
             return (f"{where}: {self.token} is declared here as something new, but {self.token} already means "
-                    f"'{self.meaning}' - it would be restored as '{self.meaning}'")
+                    f"'{self.meaning}' - it would be restored as '{self.meaning}'{line}")
         if self.kind == "unknown":
-            return f"{where}: {self.token} is a new name in DoppelCode's alias style (not in the vault)"
+            return f"{where}: {self.token} is a new name in DoppelCode's alias style (not in the vault){line}"
         if self.meaning is not None:
             return (f"{where}: \"{self.token}\" is a new string, but {self.token} already means "
-                    f"{self.meaning} - it would be restored as that text")
-        return f"{where}: \"{self.token}\" is a new string in DoppelCode's placeholder style (not in the vault)"
+                    f"{self.meaning} - it would be restored as that text{line}")
+        return f"{where}: \"{self.token}\" is a new string in DoppelCode's placeholder style (not in the vault){line}"
 
 
 def changed_lines(old: str | None, new: str) -> set[int]:
@@ -104,6 +106,15 @@ def _significant(src: str, lang: str) -> list[tuple[lexer.Token, int]]:
     return out
 
 
+def member_access(sig: list[tuple[lexer.Token, int]], i: int) -> bool:
+    """``sig[i]`` follows '.' or '->' (the lexer splits '->' into '-' '>'): a use of an existing field or
+    attribute (``state->v_0014 = x``, ``self.v_0003 = y``), never a declaration (0.7.0b10)."""
+    if i < 1:
+        return False
+    prev = sig[i - 1][0].text
+    return prev in (".", "->", "?.") or (prev == ">" and i >= 2 and sig[i - 2][0].text == "-")
+
+
 def declared_positions(sig: list[tuple[lexer.Token, int]], lang: str) -> set[int]:
     """Indexes (into ``sig``) of identifiers that are being declared."""
     if lang == "python":
@@ -113,7 +124,7 @@ def declared_positions(sig: list[tuple[lexer.Token, int]], lang: str) -> set[int
     texts = [t.text for t, _ in sig]
     out: set[int] = set()
     for i, (t, _) in enumerate(sig):
-        if t.kind != lexer.IDENT or t.text in kw:
+        if t.kind != lexer.IDENT or t.text in kw or member_access(sig, i):
             continue
         prev = texts[i - 1] if i else ""
         nxt = texts[i + 1] if i + 1 < len(texts) else ""
@@ -188,9 +199,11 @@ def _python_decls(sig) -> set[int]:
 
 
 def find(rel: str, old: str | None, new: str, lang: str, aliases: dict[str, str],
-         strings: dict[str, str], secrets: frozenset[str] | set[str] = frozenset()) -> list[Finding]:
+         strings: dict[str, str], secrets: frozenset[str] | set[str] = frozenset(),
+         members: frozenset[str] | set[str] = frozenset()) -> list[Finding]:
     """Findings on the added / changed lines of one code file. ``aliases``: alias -> real name;
-    ``secrets``: the K_ aliases of secret constants."""
+    ``secrets``: the K_ aliases of secret constants; ``members``: the known fields, aliases the twin already
+    uses after '.' or '->' (``known_members``): assigning one through member access is a use (0.7.0b10)."""
     changed = changed_lines(old, new)
     if not changed:
         return []
@@ -203,6 +216,7 @@ def find(rel: str, old: str | None, new: str, lang: str, aliases: dict[str, str]
         old_declared = {old_sig[i][0].text for i in declared_positions(old_sig, lang)}
     out: list[Finding] = []
     seen: set[tuple[int, str, str]] = set()
+    lines = new.splitlines()
     for i, (t, line) in enumerate(sig):
         if line not in changed:
             continue
@@ -210,7 +224,7 @@ def find(rel: str, old: str | None, new: str, lang: str, aliases: dict[str, str]
         if t.kind == lexer.IDENT and ALIAS_RE.fullmatch(t.text):
             if t.text not in aliases:
                 f = Finding(rel, line, t.text, "unknown", None)
-            elif i in decls and t.text not in old_declared:
+            elif i in decls and t.text not in old_declared and not (t.text in members and member_access(sig, i)):
                 f = Finding(rel, line, t.text, "declares", aliases[t.text])
         elif t.kind == lexer.STRING:
             m = strhide.LIT_RE.match(t.text)
@@ -219,8 +233,21 @@ def find(rel: str, old: str | None, new: str, lang: str, aliases: dict[str, str]
                 f = Finding(rel, line, body, "string", strings.get(body))
         if f and (f.line, f.token, f.kind) not in seen:
             seen.add((f.line, f.token, f.kind))
+            code = lines[line - 1].strip() if 0 < line <= len(lines) else ""
+            f.code = code if len(code) <= 100 else code[:97] + "..."
             out.append(f)
     return out + secret_out
+
+
+_MEMBER_RE = re.compile(r"(?:\.|->|\?\.)\s*(%s)\b" % ALIAS_RE.pattern)
+
+
+def known_members(texts) -> set[str]:
+    """Aliases used after '.', '->' or '?.' in the given twin texts: the project's known fields and attributes."""
+    out: set[str] = set()
+    for text in texts:
+        out.update(_MEMBER_RE.findall(text))
+    return out
 
 
 def reused_in_new_functions(rel: str, old: str | None, new: str, lang: str, aliases: dict[str, str]) -> list[str]:

@@ -198,12 +198,12 @@ class AliasImportTests(unittest.TestCase):
         orig, twin = self.tmp / "a", self.tmp / "a_twin"
         shutil.copytree(SAMPLES / "aes_project", orig)
         (orig / ".doppel").mkdir()
-        (orig / ".doppel" / "config.json").write_text(json.dumps(HIDE))
+        (orig / ".doppel" / "config.json").write_text(json.dumps({**HIDE, "build_names": "keep"}))
         Project(orig, twin).export()
         make = (twin / "Makefile").read_text(encoding="utf-8")
         self.assertNotIn("Falcon link", make)
         self.assertRegex(make.splitlines()[0], r"^# cmt_\d{4}$")
-        self.assertIn("falcon_selftest", make)                      # targets kept by default
+        self.assertIn("falcon_selftest", make)                      # targets kept with build_names keep
         rep = Project(orig).check(compile_check=False)
         self.assertEqual(rep.roundtrip_failures, [])
         self.assertTrue(any(l.startswith("Makefile:") and "falcon" in l for l in rep.leaks), rep.leaks)

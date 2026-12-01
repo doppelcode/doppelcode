@@ -18,11 +18,11 @@ from . import pyparse
 from . import (aliascheck, analyze, commentkeep, declare, encodingfix, headers, languages, ledger, lexer, merge, pyharvest, secretconst,
                strhide, toolchains, withhold)
 from .languages import LANGUAGES, is_code
-from .config import LEGACY_STATE_DIR, PROTECTION_KEYS, STATE_DIR, load_config, state_dir_name, path_matches, set_config_value, user_config
-from .english import COMMON_ENGLISH
+from .config import IGNORE_B10, LEGACY_STATE_DIR, PROTECTION_KEYS, STATE_DIR, load_config, state_dir_name, path_matches, set_config_value, user_config
+from .english import is_common_word
 from .keepset import ALWAYS_KEEP, is_reserved
-from .translate import (COMMENT_PREFIX, STRING_ID_RE, STRING_PREFIX, WORD_RE, Translator, build_language_words,
-                        name_parts, word_parts)
+from .translate import (COMMENT_PREFIX, STRING_ID_RE, STRING_PREFIX, WORD_RE, Translator, build_comment_scan,
+                        build_language_words, name_parts, word_parts)
 
 CODE_KINDS = ("func", "type", "var", "macro")
 
@@ -130,6 +130,7 @@ class ImportReport:
     review: list[str] = field(default_factory=list)    # build / config files changed: review before building
     unsafe: list[str] = field(default_factory=list)    # twin entries reached through a link (ignored)
     alias_open: list[str] = field(default_factory=list)       # findings that stop a file from merging
+    alias_tokens: list[str] = field(default_factory=list)     # their aliases, once each (for the --accept command)
     alias_resolved: list[str] = field(default_factory=list)   # findings resolved by --rename / --accept
     refused: list[str] = field(default_factory=list)          # files not merged because of alias_open
     twin_updated: list[str] = field(default_factory=list)     # twin files rewritten with the new aliases
@@ -189,6 +190,22 @@ class CheckReport:
     leak_allow_suggestion: list[str] = field(default_factory=list)   # leak_allow with those names added
     source_name_parts: int = 0          # lines with name parts in comments / strings of source files
     build_name_parts: int = 0           # lines of build files with name parts
+    # 0.7.0b10: name-part leaks grouped by word (word -> lines), with leak_allow plus those words; and the name
+    # parts that are common or technical words (and a project name made of such words), as hints by word
+    part_leak_words: dict[str, int] = field(default_factory=dict)
+    part_leak_allow: list[str] = field(default_factory=list)
+    part_hint_words: dict[str, int] = field(default_factory=dict)
+    # IDE project files and source backups the project's own "ignore" misses (the 0.7.0b10 defaults ignore them)
+    ignore_hint: list[str] = field(default_factory=list)
+    ignore_hint_patterns: list[str] = field(default_factory=list)
+    # leak lines explained only by file and folder names the twin keeps (rename_files / rename_dirs off): one
+    # grouped finding, name -> lines; it fails check until "accept_file_names" is true (0.7.0b10)
+    kept_name_words: dict[str, int] = field(default_factory=dict)
+    kept_name_lines: int = 0
+    kept_names_accepted: bool = False
+    kept_names_why: str = ""
+    comments_mode: str = ""             # the config's comments / strings policy, for check's advice
+    strings_mode: str = ""
     warnings: list[str] = field(default_factory=list)   # setup advice (strings: scrub with protection on)
     compile_errors: list[str] = field(default_factory=list)
     compiled: int = 0
@@ -206,7 +223,8 @@ class CheckReport:
     @property
     def ok(self) -> bool:
         return not (self.roundtrip_failures or self.leaks or self.compile_errors or self.objects_differ
-                    or self.unsafe_includes or self.python_differ)
+                    or self.unsafe_includes or self.python_differ
+                    or (self.kept_name_lines and not self.kept_names_accepted))
 
 
 def same_path(a: Path | str | None, b: Path | str | None) -> bool:
@@ -262,13 +280,25 @@ class Project:
     def own_words(self) -> set[str]:
         """The project's own words: sensitive_terms and the project folder name, whole and split into words
         ('atlas_fw' -> atlas_fw, atlas, fw). A codename that is also an English word ('Atlas', 'Mercury', 'Light')
-        never gets the common-English exemption of check and translate."""
+        never gets the common-English exemption of check and translate. 0.7.0b10: a project name made only of
+        common or technical words ('AudioSequence') is not a codename: its words are not own words (see
+        generic_project_name); sensitive_terms always are."""
         out: set[str] = set()
-        for t in list(self.cfg.get("sensitive_terms") or []) + [self.root.name]:
+        names = list(self.cfg.get("sensitive_terms") or [])
+        if not self.generic_project_name():
+            names.append(self.root.name)
+        for t in names:
             if t:
                 out.add(t.lower())
                 out |= word_parts(t)
         return out
+
+    def generic_project_name(self) -> bool:
+        """True when the project folder name is two or more words of 3+ letters, every one a common English or
+        technical word ('AudioSequence', 'signal_tools'): a description, not a codename ('Atlas_fw', 'Kestrel').
+        A one-word name ('Light', 'Mercury') is always treated as a codename."""
+        parts = [p for p in word_parts(self.root.name) if len(p) >= 3 and p.isalpha()]
+        return len(parts) >= 2 and all(is_common_word(p) for p in parts)
 
     def _refuse_copy(self, what: str) -> None:
         if self.copy_of:
@@ -554,15 +584,28 @@ class Project:
         for word in cfg["rename_words"]:
             active[word] = self.vault.assign(word, "word", naming, forbidden)
         # Build files: with build_names "rename", targets and variables made of the project's name parts
-        # (TARGET := falcon_selftest) get w_ aliases too. Off by default: it changes what the build produces.
+        # (TARGET := falcon_selftest) get w_ aliases too. The default since 0.7.0b10: it changes what the build
+        # produces (and the build's option names). With comments "hide", words only in '#' comments are left out:
+        # the comments are hidden anyway, and an alias would rename a plain word ('link') in every build file.
         if cfg["build_names"] == "rename":
             kinds = self.vault.data["kinds"]
             parts = name_parts(w for w in active if kinds.get(w) in CODE_KINDS)
             for f in files:
                 if f.excluded or not self._has_hash_comments(f.rel):
                     continue
-                for w in sorted(set(WORD_RE.findall(decode(f.data)))):
-                    if w not in active and not w.isdigit() and not keep_name(w) and word_parts(w) & parts:
+                text = decode(f.data)
+                if cfg["comments"] == "hide":
+                    code_part, quote = [], ""
+                    cmake = self._is_cmake(f.rel)
+                    for line in text.splitlines():
+                        i, quote = build_comment_scan(line, quote, '"' if cmake else "\"'")
+                        code_part.append(line if i < 0 else line[:i])
+                    text = "\n".join(code_part)
+                for w in sorted(set(WORD_RE.findall(text))):
+                    # CMAKE_* is CMake's own (CMAKE_EXTRA_INCLUDE_FILES, read by check_type_size: renamed, curl's
+                    # twin lost its curl_off_t size check, 0.7.0b10)
+                    if (w not in active and not w.isdigit() and not keep_name(w) and word_parts(w) & parts
+                            and not w.startswith("CMAKE_")):
                         active[w] = self.vault.assign(w, "word", naming, forbidden)
 
         # Python dict keys are one class: all aliased or none. Otherwise 'pitch' (also a variable) gets an
@@ -1499,6 +1542,8 @@ class Project:
                  "  --accept             accept every finding", "",
                  "Files: " + ", ".join(report.refused), ""]
         lines += report.alias_open
+        lines += ["", "To keep all of them as they are:",
+                  f'  doppel import "{self.root}" --accept {" ".join(report.alias_tokens)}']
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
@@ -1623,6 +1668,10 @@ class Project:
         secret_store = self.vault.data.get("secrets", {})
         aliases.update({a: s["literal"] for a, s in secret_store.items()})
         strings_store = self.vault.data.setdefault("strings", {})
+        # known fields: aliases the twin as DoppelCode wrote it uses after '.' / '->' (0.7.0b10, A7)
+        base_dir = self.twin_base_dir
+        members = aliascheck.known_members(
+            decode(f.read_bytes()) for f in (base_dir.rglob("*") if base_dir.is_dir() else []) if f.is_file())
         vault_changed = False
         report.secret_requests = self._secret_requests()
 
@@ -1650,7 +1699,8 @@ class Project:
                 # Alias-shaped names the AI coined itself would be restored as the wrong real names.
                 text = decode(data)
                 old = None if is_new else self._old_twin_text(orig_rel, twin_rel, mode)
-                found = aliascheck.find(twin_rel, old, text, mode, aliases, strings_store, set(secret_store))
+                found = aliascheck.find(twin_rel, old, text, mode, aliases, strings_store, set(secret_store),
+                                         members)
                 report.alias_warnings += aliascheck.reused_in_new_functions(twin_rel, old, text, mode, aliases)
                 if old is not None and mode in withhold.LANGS:
                     held = self.vault.data.get("withheld", {})
@@ -1662,6 +1712,7 @@ class Project:
                                                         if f.token not in renames and f.token not in accepted]
                 if still_open:
                     report.alias_open += [f.describe() for f in still_open]
+                    report.alias_tokens += [f.token for f in still_open if f.token not in report.alias_tokens]
                     report.refused.append(orig_rel)
                     continue
                 report.alias_resolved += [f.describe() + (f"  -> renamed to {renames[f.token]}"
@@ -1823,7 +1874,7 @@ class Project:
 
     # -- check -----------------------------------------------------------
     def check(self, compile_check: bool = True, objects: bool = False) -> CheckReport:
-        rep = CheckReport()
+        rep = CheckReport(comments_mode=self.cfg["comments"], strings_mode=self.cfg["strings"])
         if self.vault.exists:
             self._refuse_copy("check")
         if not self.vault.exists or not self.twin.is_dir():
@@ -1831,6 +1882,11 @@ class Project:
         files, skipped = self.scan()
         tr = self.build_mapping(files, other_files=skipped)  # does not change existing names
         rtr = self.reverse_translator()
+        missing = [pat for pat in IGNORE_B10 if pat not in self.cfg["ignore"]]
+        if missing:
+            rep.ignore_hint = [rel for rel in sorted([f.rel for f in files] + list(skipped))
+                               if path_matches(rel, missing)]
+            rep.ignore_hint_patterns = [pat for pat in missing if any(path_matches(r, [pat]) for r in rep.ignore_hint)]
 
         # 1. Round trip of the current original through forward + reverse.
         for f in files:
@@ -1843,8 +1899,13 @@ class Project:
         # project folder name, the Windows user name and absolute paths (they reveal people and repos).
         allow = {w.lower() for w in self.cfg.get("leak_allow") or []}
         renamed = {w for w in tr.words if len(w) >= 4 and w.lower() not in allow}
+        # the project folder name is a leak unless it is made of common / technical words (0.7.0b10:
+        # 'AudioSequence' is a hint, 'Atlas_fw' a leak); sensitive_terms always are
+        generic_name = self.generic_project_name()
+        root_low = self.root.name.lower()
         terms = [t for t in [t.lower() for t in self.cfg["sensitive_terms"]] + (
-            [self.root.name.lower()] if len(self.root.name) >= 4 else []) if t not in allow]
+            [root_low] if len(self.root.name) >= 4 and not generic_name else []) if t not in allow]
+        name_hint = root_low if generic_name and root_low not in allow and root_low not in terms else ""
         # A sensitive term under 4 letters (a 3-letter user name) only as a whole word: 'ted' must not flag
         # 'tested'. Longer terms anywhere in the line, as before.
         term_rx = {t: re.compile(rf"(?<![^\W_]){re.escape(t)}(?![^\W_])") for t in terms if len(t) < 4}
@@ -1863,6 +1924,9 @@ class Project:
         # Prose that spells a renamed name out ("goertzel detect", "Detect-Symbol"): a hint, not a failure.
         phrases = {tuple(ps): w for w in tr.words if kinds_ok(self.vault.data["kinds"].get(w))
                    for ps in [_name_words(w)] if len(ps) >= 2 and sum(map(len, ps)) >= 8}
+        # the phrase lengths once, not per line: curl check took 869 s, most of it rebuilding this set for every
+        # line of every file (1.7 billion len() calls on libopus; 0.7.0b10, A9)
+        phrase_lens = sorted({len(k) for k in phrases})
         excluded_twin = {b["twin"] for b in self.vault.baseline.values() if b["mode"] == "excluded"}
         # strings: scrub keeps user-facing text, which can tell what protected code does (pilot round 2:
         # "ACCURATE REAL-TIME GENDER VOICE DETECTOR"): one warning, with the longest such string as example
@@ -1871,9 +1935,13 @@ class Project:
         # Build files are also scanned for parts of renamed names ("falcon" in TARGET := falcon_selftest).
         kinds = self.vault.data["kinds"]
         parts = name_parts(w for w in tr.words if kinds.get(w) in CODE_KINDS) - allow
-        # comments and strings of source files: a part that is also a common English word ('link', 'round') says
-        # little on its own, as in 'translate' (0.7.0b7); 'falcon' does
-        text_parts = (parts - COMMON_ENGLISH) | (parts & self.own_words())
+        # A part that is also a common English or technical word ('link', 'symbol', 'frequency') says little on
+        # its own, as in 'translate': a hint (0.7.0b10: in build files too, with the technical vocabulary);
+        # 'falcon' and the project's own words (sensitive_terms, a codename project name) stay leaks
+        own = self.own_words()
+        text_parts = {p for p in parts if p in own or not is_common_word(p)}
+        hint_parts = parts - text_parts
+        hint_lines: dict[str, set[tuple[str, int]]] = {}
         orig_of = {b["twin"]: o for o, b in self.vault.baseline.items()}
         items_of: dict[tuple[str, int], set[tuple[str, str]]] = {}
         for rel, path in self._twin_files().items():
@@ -1883,7 +1951,16 @@ class Project:
                 continue
             mode = self.vault.baseline.get(orig_of.get(rel, ""), {}).get("mode")
             text = decode(path.read_bytes())
-            src_parts = self._text_name_parts(text, mode, text_parts) if mode and is_code(mode) and text_parts else {}
+            # one tokenizer pass for the leak parts and the hint parts (0.7.0b10, A9: two passes cost curl ~16 s)
+            src_parts: dict[int, set[tuple[str, str]]] = {}
+            if mode and is_code(mode) and (text_parts or hint_parts):
+                for ln, hs in self._text_name_parts(text, mode, text_parts | hint_parts).items():
+                    for item in hs:
+                        p_ = item[1].split("'")[1]
+                        if p_ in text_parts:
+                            src_parts.setdefault(ln, set()).add(item)
+                        else:
+                            hint_lines.setdefault(p_, set()).add((rel, ln))
             if src_parts:
                 rep.source_name_parts += len(src_parts)
             for lineno, line in enumerate(text.splitlines(), 1):
@@ -1896,14 +1973,19 @@ class Project:
                     words = [m.group(0) for m in WORD_RE.finditer(line) if m.start() not in keep]
                 found = ({("file name" if tr.words[w].startswith(("file_", "dir_")) else "renamed name", w)
                           for w in words if w in renamed}
-                         | ({("name part", f"name part '{p}' in {w}") for w in words for p in word_parts(w) & parts}
-                            if build else set())
+                         | ({("name part", f"name part '{p}' in {w}") for w in words
+                             for p in word_parts(w) & text_parts} if build else set())
                          | {("sensitive term", t) for t in terms if has_term(t, low)}
                          | ({("user name", "user name")} if user_re and user_re.search(line) else set())
                          | {("absolute path", "absolute path " + m.group(0)[:60]) for m in ABS_PATH_RE.finditer(line)}
                          | src_parts.get(lineno, set()))
                 if build and any(k == "name part" for k, _ in found):
                     rep.build_name_parts += 1
+                if build and hint_parts:
+                    for p in {p for w in words for p in word_parts(w) & hint_parts}:
+                        hint_lines.setdefault(p, set()).add((rel, lineno))
+                if name_hint and name_hint in low:
+                    hint_lines.setdefault(f"project name '{self.root.name}'", set()).add((rel, lineno))
                 who = author_of(line)
                 if who and not any(a in who.lower() for a in allow):
                     found.add(("author line", f"author line '{who}'"))
@@ -1912,7 +1994,7 @@ class Project:
                     items_of.setdefault((rel, lineno), set()).update(found)
                 if phrases:
                     seq = [p for w in words for p in _name_words(w)]
-                    for n in {len(k) for k in phrases}:
+                    for n in phrase_lens:
                         for i in range(len(seq) - n + 1):
                             name = phrases.get(tuple(seq[i:i + n]))
                             if name:
@@ -1922,19 +2004,68 @@ class Project:
                 items_of.setdefault((h, 0), set()).add(("sensitive term", "file name contains a sensitive term"))
             mode = self.vault.baseline.get(orig_of.get(rel, ""), {}).get("mode")
             if scrub_warning and mode and is_code(mode):
-                for t in lexer.tokenize(decode(path.read_bytes()), mode):
+                for t in lexer.tokenize(text, mode):
                     words = re.findall(r"[^\W\d_]{3,}", t.text) if t.kind == lexer.STRING else []
                     if len(words) >= 3 and not STRING_ID_RE.search(t.text) and len(words) > example_words:
                         example, example_words = t.text, len(words)
             if tr.secret_plan.active:
                 mode = self.vault.baseline.get(orig_of.get(rel, ""), {}).get("mode")
                 lang = mode if mode and is_code(mode) else None
-                for line, value in secretconst.leak_hits(decode(path.read_bytes()), lang, tr.secret_plan.scalars,
+                for line, value in secretconst.leak_hits(text, lang, tr.secret_plan.scalars,
                                                          tr.secret_plan.arrays, tr.secret_plan.table_values):
                     items_of.setdefault((rel, line), set()).add(("secret value", f"secret value {value}"))
+        # File and folder names the twin keeps (rename_files / rename_dirs off, so the project's own build finds
+        # its files): every word of a kept name in build files and paths is reported. One grouped finding
+        # instead of a line each (libopus: 1,424 lines); lines with other leaks keep only those (0.7.0b10).
+        kept: set[str] = set(tr.build_keep or ())
+        if not self.cfg["rename_files"]:
+            kept |= {p for p in tr.path_words if p}
+        elif not self.cfg["rename_dirs"]:
+            kept |= {d for r in [f.rel for f in files] + list(skipped) for d in r.split("/")[:-1]}
+        kept_text: list[str] = []
+        if kept:
+            kept_lines: dict[str, set[tuple[str, int]]] = {}
+
+            def kept_word(kind: str, text: str) -> str | None:
+                if kind in ("renamed name", "file name") and text in kept:
+                    return text
+                if kind == "name part":
+                    w = text.rsplit(" in ", 1)[-1]
+                    return w if w in kept else None
+                return None
+
+            for key in list(items_of):
+                found = items_of[key]
+                hit = {(k, t): kept_word(k, t) for k, t in found}
+                names = {w for w in hit.values() if w}
+                if not names:
+                    continue
+                for w in names:
+                    kept_lines.setdefault(w, set()).add(key)
+                rest = {kt for kt, w in hit.items() if not w}
+                if rest:
+                    items_of[key] = rest
+                else:
+                    del items_of[key]
+                    rep.kept_name_lines += 1
+                    kept_text.append(f"{key[0]}{f':{key[1]}' if key[1] else ''}: {', '.join(sorted(names))}")
+            rep.kept_name_words = {w: len(s) for w, s in sorted(kept_lines.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
+            rep.kept_names_accepted = bool(self.cfg.get("accept_file_names"))
+            rep.kept_names_why = ("rename_files is off" + (": CMake build found" if "rename_files" not in user_config(
+                self.root) else "")) if not self.cfg["rename_files"] else "rename_dirs is off"
         if rep.author_lines:
             rep.leak_allow_suggestion = list(dict.fromkeys(list(self.cfg.get("leak_allow") or [])
                                                            + sorted(rep.author_lines)))
+        # name-part leaks by word, most lines first, with a ready leak_allow line (0.7.0b10)
+        part_lines: dict[str, set[tuple[str, int]]] = {}
+        for (rel, lineno), found in items_of.items():
+            for k, t in found:
+                if k == "name part":
+                    part_lines.setdefault(t.split("'")[1], set()).add((rel, lineno))
+        rep.part_leak_words = {w: len(s) for w, s in sorted(part_lines.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
+        if rep.part_leak_words:
+            rep.part_leak_allow = list(dict.fromkeys(list(self.cfg.get("leak_allow") or []) + list(rep.part_leak_words)))
+        rep.part_hint_words = {w: len(s) for w, s in sorted(hint_lines.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
         rank = {k: i for i, k in enumerate(LEAK_KINDS)}
         for (rel, lineno), found in sorted(items_of.items(), key=lambda kv: (
                 min(rank[k] for k, _ in kv[1]), kv[0][0], kv[0][1])):
@@ -1946,7 +2077,13 @@ class Project:
             out = self.state_dir / "leaks.txt"
             out.write_text("".join(f"{l}\n" for l in rep.leaks)
                            + ("\n# hints: names spelled out in prose\n" + "".join(f"{h}\n" for h in rep.hints)
-                              if rep.hints else ""), encoding="utf-8")
+                              if rep.hints else "")
+                           + ("\n# kept file and folder names (" + rep.kept_names_why + "): lines that only name them\n"
+                              + "".join(f"{t}\n" for t in kept_text)
+                              if rep.kept_name_lines else "")
+                           + ("\n# hints: name parts that are common or technical words (lines)\n"
+                              + "".join(f"{w}: {n}\n" for w, n in rep.part_hint_words.items())
+                              if rep.part_hint_words else ""), encoding="utf-8")
             rep.leaks_file = str(out)
 
         # A build file that builds a source path from a variable (CMake: ${FEATURE}.c) cannot find the renamed
@@ -2156,15 +2293,27 @@ class Project:
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         dest.write_bytes(encode(ntr.code_source(decode(f.data), f.mode)))
             alt_inc = inc_flags(alt_root, [b["twin"] for b in self.vault.baseline.values()])
-            for orig_rel, twin_rel in pairs:
+
+            def syntax(pair: tuple[str, str]):
+                orig_rel, twin_rel = pair
                 cc = compiler
                 if self.vault.baseline[orig_rel]["mode"] == "cpp":
                     if not cxx:
-                        rep.not_checked.append(f"{orig_rel}: no C++ compiler (g++ / clang++) found")
-                        continue
+                        return None
                     cc = cxx
-                o = run([cc, "-fsyntax-only", *flags, *orig_inc, str(self.root / orig_rel)])
-                t = run([cc, "-fsyntax-only", *flags, *twin_inc, str(self.twin / twin_rel)])
+                return (cc, run([cc, "-fsyntax-only", *flags, *orig_inc, str(self.root / orig_rel)]),
+                        run([cc, "-fsyntax-only", *flags, *twin_inc, str(self.twin / twin_rel)]))
+
+            # The syntax checks run in parallel (0.7.0b10, A9: curl's 823 files took 577 s one after the other);
+            # results are used in the original order. The machine-code comparison stays sequential.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1))) as pool:
+                results = list(pool.map(syntax, pairs))
+            for (orig_rel, twin_rel), res in zip(pairs, results):
+                if res is None:
+                    rep.not_checked.append(f"{orig_rel}: no C++ compiler (g++ / clang++) found")
+                    continue
+                cc, o, t = res
                 rep.compiled += 1
                 if o.returncode != 0:
                     # the ORIGINAL does not compile with these flags: nothing to compare against

@@ -172,7 +172,8 @@ def build_language_words(s: str, cmake: bool = False) -> set[int]:
     if cmake:
         from .cmake_words import COMMANDS, WORDS
         return cmds | {m.start() for m in WORD_RE.finditer(s)
-                       if m.group(0) in WORDS or m.group(0).lower() in COMMANDS or m.group(0).lower() in BUILD_KEYWORDS}
+                       if m.group(0) in WORDS or m.group(0).lower() in COMMANDS or m.group(0).lower() in BUILD_KEYWORDS
+                       or m.group(0).startswith("CMAKE_")}
     return cmds | {m.start() for m in WORD_RE.finditer(s) if m.group(0).lower() in BUILD_KEYWORDS}
 
 
@@ -312,9 +313,18 @@ class Translator:
             from .secretconst import sub_text_numbers
             s = sub_text_numbers(s, lambda m: self._secret_num(m.group(0)))
         keep = build_language_words(s, cmake)
+        # A command the project defines itself (CMake function() / macro()) whose name build_names "rename"
+        # gave a w_ alias: renamed at its calls too, as at its definition (0.7.0b10, libopus:
+        # opus_supports_cpu_detection(...) stayed while function(w_0423 ...) was renamed)
+        own_cmds = {m.start(1) for m in _BUILD_CMD_RE.finditer(s)       # forward: name -> w_; back: w_ -> name
+                    if self.words.get(m.group(1), "").startswith("w_")
+                    or (m.group(1).startswith("w_") and m.group(1) in self.words)}
+        if own_cmds:
+            from .cmake_words import COMMANDS
+            own_cmds = {at for at in own_cmds if s[at:at + 64].split("(")[0].strip().lower() not in COMMANDS}
 
         def word(w: str, at: int) -> str:
-            if at in keep or w in self.build_keep:
+            if (at in keep and at not in own_cmds) or w in self.build_keep:
                 return w
             if w in self.path_words:                # a project file or folder name (examples list, subdir)
                 return self._file_name(w) if w in self.stems else self.dirs.get(w, w)
@@ -561,7 +571,11 @@ class Translator:
         last = parts[-1]
         stem = last.rsplit(".", 1)[0] if "." in last[1:] else last
         alias = self.words.get(stem, "")
-        return (stem in self.stems or last in self.dirs or alias.startswith(self._FILE_ALIASES + ("mod_",)))
+        # 0.7.0b10: also a file the twin carries under its own name (rename_files off): curl's
+        # docs/examples/multi-formadd.c names itself, "multi-formadd.c" became "v_0028-fn_1653.c" and did not
+        # come back (the reverse reads it as a path)
+        return (stem in self.stems or last in self.dirs or last in self.copied_names
+                or alias.startswith(self._FILE_ALIASES + ("mod_",)))
 
     def _text_path(self, token: str) -> str:
         """A file name or path written in text or a build file, translated like the file it names: code files

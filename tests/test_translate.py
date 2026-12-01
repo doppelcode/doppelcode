@@ -221,9 +221,11 @@ class WarningTests(Base):
                          [("name_part", "round", "info"), ("name_part", "Falcon", "warning")])
         self.assertEqual([w.text for w in res.leaks], ["Falcon"])
         self.assertIn("common English word", res.warnings[0].detail)
-        # a phrase stays a warning even when its words are common English
+        # 0.7.0b10: a phrase of common / technical words only is information; with a word like 'falcon' a warning
         self.assertEqual([w.severity for w in self.pt.to_twin("Check the encrypt block step.").warnings],
-                         ["warning"])
+                         ["info"])
+        res = self.pt.to_twin("Check the falcon encrypt step.")
+        self.assertEqual([(w.text, w.severity) for w in res.warnings], [("falcon encrypt", "warning")])
 
     def test_unknown_identifier(self):
         w = self.one("Call falcon_rekey_all() after reset.", "unknown_identifier")

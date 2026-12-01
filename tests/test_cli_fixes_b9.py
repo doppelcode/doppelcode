@@ -53,7 +53,11 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    # these tests were written for the 0.7.0b9 defaults: comments scrub, build names kept (0.7.0b10 changed both)
+    B9 = {"comments": "scrub", "build_names": "keep"}
+
     def config(self, root: Path, **values) -> None:
+        values = {**self.B9, **values}
         (root / ".doppel").mkdir(exist_ok=True)
         (root / ".doppel" / "config.json").write_text(json.dumps(values), encoding="utf-8")
 
@@ -319,6 +323,7 @@ class AuthorLineTests(Base):
         (self.orig / "m.py").write_text("# Author: Jane Example\n" + header + PY, encoding="utf-8")
         for n in range(3):
             (self.orig / f"util{n}.py").write_text(header + f"def helper{n}(x):\n    return x + {n}\n", encoding="utf-8")
+        self.config(self.orig)
         Project(self.orig, self.twin).export()
         rep = Project(self.orig).check(compile_check=False)
         self.assertEqual(len(rep.author_lines["Acme Widgets"]), 4)
@@ -344,6 +349,7 @@ class SourceNamePartTests(Base):
     def falcon(self) -> Path:
         dest = self.tmp / "aes_project"
         shutil.copytree(ROOT / "samples" / "aes_project", dest)
+        self.config(dest)
         return dest
 
     def test_falcon_sample_default_config(self):
@@ -405,8 +411,7 @@ class OwnWordsTests(Base):
         root = self.tmp / folder
         root.mkdir()
         (root / "m.py").write_text(LIGHT, encoding="utf-8")
-        if cfg:
-            self.config(root, **cfg)
+        self.config(root, **cfg)
         Project(root, self.tmp / f"{folder}_twin").export()
         return root
 

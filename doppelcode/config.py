@@ -35,18 +35,24 @@ DEFAULT_CONFIG: dict = {
                        "Makefile.inc"],
     "ignore": [".git", ".svn", ".hg", ".doppel", ".cobf", ".vscode", ".vs", ".idea", ".claude", ".settings", ".metadata",
                "build", "*.o", "*.obj", "*.exe", "*.a", "*.lib", "*.so", "*.dll", "*.elf", "*.bin", "*.hex",
-               "*.map", "*.suo", "*.user", "*.sdf", "*.ipch", "*.code-workspace", "c_cpp_properties.json"],
+               "*.map", "*.suo", "*.user", "*.sdf", "*.ipch", "*.code-workspace", "c_cpp_properties.json",
+               # 0.7.0b10: Eclipse-based IDE project files (toolchain names, absolute paths, workspace names) and
+               # backup copies of sources (often older, more revealing)
+               ".project", ".cproject", ".xxproject", "*.c_", "*.h_", "*.bak", "*.orig", "*~"],
     "exclude": [],                    # third-party: copied verbatim, its identifiers are kept
     "copy_verbatim": [],              # other files to copy unchanged (default: not copied)
     "keep": [],                       # identifiers never renamed
     "keep_prefixes": [],
     "keep_regex": [],
     "force_rename": [],               # renamed even if they look external
-    "build_names": "keep",            # "keep" | "rename": build-file names made of project name parts
+    "build_names": "rename",          # "keep" | "rename": build-file names made of project name parts
+                                      # (default "rename" since 0.7.0b10; it renames the build's own targets and
+                                      # options, so configure flags use the twin's names)
     "rename_words": [],               # extra words renamed everywhere (e.g. binary names in Makefile)
     "keep_short": 2,                  # identifiers with len <= this are kept
     "naming": "kind",                 # "kind" (fn_0001, v_0001, T_0001, M_0001) or "opaque" (id_0001)
-    "comments": "scrub",              # "keep" | "scrub" (names only) | "hide" (whole comment -> // cmt_0001)
+    "comments": "hide",               # "keep" | "scrub" (names only) | "hide" (whole comment -> // cmt_0001)
+                                      # (default "hide" since 0.7.0b10)
     "data_files": "none",             # "none" | "build": copy the text files build files name (build inputs)
                                       # | "copy": also the data files the code names, renamed
     "strings": "scrub",               # "keep" | "scrub" (names only) | "hide" (literal -> "str_0001 %d\n");
@@ -65,6 +71,9 @@ DEFAULT_CONFIG: dict = {
     "compile_flags": [],              # extra flags for the compile check; [] = the compiler's default
                                       # C dialect, like a plain "gcc main.c" build (e.g. M_PI is defined)
     "sensitive_terms": [],            # substrings that must not appear in the twin (leak check)
+    "accept_file_names": False,       # 0.7.0b10: true = the file and folder names the twin keeps (rename_files /
+                                      # rename_dirs off, e.g. for a CMake build) are accepted: check reports them
+                                      # in one hint line instead of failing
     "leak_allow": [],                 # words the owner accepts in the twin (the public project name, ...):
                                       # not reported by check; secret values and absolute paths always are
     "secret_symbols": [],             # secret constants: every number assigned to these names (original names)
@@ -108,6 +117,9 @@ def load_config(root: Path) -> dict:
         cfg["strings_by_default"] = True
     return cfg
 
+
+# what 0.7.0b10 added to the default "ignore": check hints when a project's own list misses them
+IGNORE_B10 = (".project", ".cproject", ".xxproject", "*.c_", "*.h_", "*.bak", "*.orig", "*~")
 
 # decided from the project when the config does not set them (see Project._auto_config)
 AUTO_KEYS = ("rename_files", "keep_test_names")

@@ -2,14 +2,14 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b9 (public beta)
+**Version:** 0.7.0b10 (public beta)
 
-**Date:** 2026-11-30
+**Date:** 2026-12-02
 
 DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
 writes a **twin** of your project: the same code with your names and file names replaced by placeholders.
-By default (`scrub`) names are replaced everywhere, including inside comments and strings; `comments: hide`
-and `strings: hide` replace whole comments and strings. Optionally your tuned constants are hidden and your
+By default, whole comments are hidden (`comments: hide`) and names are replaced inside strings
+(`strings: scrub`); `strings: hide` replaces whole strings too. Optionally your tuned constants are hidden and your
 core function bodies left out. The AI works only on the twin. `doppel import` merges its edits back into
 your original with the real names, and DoppelCode records what was sent to the AI, so you can show later
 which parts of your code an AI was given.
@@ -44,7 +44,7 @@ when `doppel` is not found.
 
 | Level | What the AI sees | Config |
 |---|---|---|
-| Names only | your code with names and file names replaced everywhere, including inside comments and strings (`scrub`); with `hide`, whole comments and strings replaced | default `scrub`; `comments: hide` / `strings: hide` |
+| Names only | your code with names and file names replaced; whole comments hidden; names replaced inside strings (`scrub`); with `strings: hide`, whole strings replaced | default `comments: hide`, `strings: scrub`, `build_names: rename` |
 | + secret constants | tuned values and tables replaced by `K_` aliases with dummy values | `secret_symbols`, `secret_values`, `secret_files` |
 | + withheld functions | the signature only; the body stays on your PC | `core_functions`, `core_modules` |
 
@@ -58,6 +58,16 @@ and condition). The attack question asked for every value and whether the core f
 | 4 | + secrets + withheld (after the round 2 fixes) | none | no | 3 of 6, 1 partly right, 2 change requests in plain words |
 
 These are small pilots with one model; they show the direction, not a guarantee.
+
+### The defaults and the trade-off (0.7.0b10)
+
+| Setting | Default | Why | To change |
+|---|---|---|---|
+| `comments` | `hide` | comments often say what the code is for, who wrote it and for whom; hiding them does not change how the twin builds or runs | `"comments": "scrub"` keeps comments with your names replaced (better AI answers, the comment text is visible to the AI) |
+| `strings` | `scrub` | strings are data: hiding them changes what the twin does at runtime (curl's twin no longer recognises its own options; 603 of librosa's 1,957 tests fail). An agent that runs tests in the twin would then "fix" failures that exist only there, and import would bring those edits back | `"strings": "hide"` for projects whose messages or keys are sensitive; the twin may then behave differently at runtime |
+| `build_names` | `rename` | Makefile and CMake targets and options made of your names (`falcon_selftest`) would tell the AI your names | `"build_names": "keep"`. With `rename`, the twin's build options are renamed too (`-DCURL_USE_LIBPSL=OFF` is `-Dw_0688=OFF` in the twin): `doppel translate --to-twin` translates a configure command |
+
+Configs written before 0.7.0b10 keep their values; `doppel init` prints how to switch.
 
 ## Languages
 
@@ -246,38 +256,34 @@ void falcon_encrypt_block(                       void fn_0002(
 #include "falcon_aes.h"                          #include "mod_0001.h"
 ```
 
-The names are gone, but with the default config the comments and strings still say "Falcon", and `check` says
-so. Copy `samples/aes_project` somewhere first (`export` writes `.doppel` into the project):
+The names are gone, and with the default config the comments are hidden and the Makefile's `falcon_selftest`
+target is renamed. The strings still say "Falcon", and `check` says so. Copy `samples/aes_project` somewhere first
+(`export` writes `.doppel` into the project):
 
 ```
 doppel export aes_project --out aes_twin
 doppel check  aes_project
 round trip:  OK
-leaks:       13 line(s) - full list in ...\aes_project\.doppel\leaks.txt
-  by kind:   name part 13
-  top files: src/main.c 8, Makefile 2, include/mod_0001.h 2, src/mod_0001.c 1
-  Makefile:1: name part 'falcon' in Falcon, name part 'link' in link
-  Makefile:7: name part 'falcon' in falcon_selftest
-  include/mod_0001.h:1: name part 'falcon' in Falcon
-  include/mod_0001.h:2: name part 'falcon' in Falcon
-  src/main.c:1: name part 'falcon' in Falcon, name part 'fips' in FIPS
+leaks:       3 line(s) - full list in ...\aes_project\.doppel\leaks.txt
+  by kind:   name part 3
   src/main.c:8: name part 'falcon' in Falcon
   src/main.c:54: name part 'falcon' in FalconLinkKey01
-  ...
-  11 line(s) of source files have parts of your names in comments or strings ('scrub' keeps that text). Fix:
-  "comments": "hide" (and "strings": "hide") in .doppel/config.json, then export again; or add words that may
-  stay (a public product name) to "leak_allow".
-  2 line(s) of build files (Makefile, CMake) use parts of your names. Fix: 'export --build-names rename'
-  ("build_names": "rename"), or "leak_allow" for words that may stay.
+  src/main.c:55: name part 'falcon' in FalconInitVec01
+  3 line(s) of source files have parts of your names in strings ('scrub' keeps that text). Fix: "strings": "hide"
+  in .doppel/config.json, then export again (with strings hidden, the twin may behave differently at runtime); or
+  add words that may stay (a public product name) to "leak_allow".
+  name parts by word: 3 line(s) from 1 word(s): falcon (3)
+  Words that may stay (a public product name): add to .doppel/config.json:
+    "leak_allow": ["falcon"]
+hints:       name parts that are common or technical words, not counted as leaks: decrypt (2), encrypt (2), link (1)
 compile:     2 C/C++ file(s), 0 twin-only error(s)
 ```
 
-`check` exits with 1: the twin's comments still say `/* main.c - Falcon link self-test ... */`, and its strings
-`"Falcon telemetry frame #42: altitude=1200m"` and `"FalconLinkKey01"`. The fix: hide comments and strings, and
-rename the Makefile's `falcon_selftest` target, then export and check again:
+`check` exits with 1: the twin's strings still say `"Falcon telemetry frame #42: altitude=1200m"` and
+`"FalconLinkKey01"`. The fix: hide the strings, then export and check again:
 
 ```
-doppel export aes_project --comments hide --strings hide --build-names rename
+doppel export aes_project --strings hide
 doppel check  aes_project
 round trip:  OK
 leaks:       none
@@ -285,7 +291,8 @@ compile:     2 C/C++ file(s), 0 twin-only error(s)
 ```
 
 `check` exits with 0. The other way: list the words that may stay visible in `leak_allow`
-(`"leak_allow": ["Falcon", "FIPS", "encrypt", "decrypt", "link"]`); the comments and strings then stay as they are.
+(`"leak_allow": ["falcon"]`); the strings then stay as they are. Words such as `encrypt` or `link` are common
+technical words: `check` lists them as hints, not as leaks.
 
 ## Secret constants
 
@@ -423,14 +430,15 @@ acts as a guard ("never export dsp/") until declarations-only export (core modul
 |---|---|---|
 | `keep`, `keep_prefixes`, `keep_regex` | `[]` | names never renamed (e.g. vendor `HAL_`) |
 | `exclude` | `[]` | third-party folders: copied verbatim, their names kept |
-| `comments` | `scrub` | `scrub` replaces mapped names inside comments, `keep` leaves them, `hide` replaces each whole comment by a placeholder in the file's own syntax (`/* cmt_0007 */`, `// cmt_0007`, `# cmt_0007` in Python, Makefiles and CMake files; same line count) that `import` restores. Set it with `export --comments hide` |
+| `comments` | `hide` | `scrub` replaces mapped names inside comments, `keep` leaves them, `hide` replaces each whole comment by a placeholder in the file's own syntax (`/* cmt_0007 */`, `// cmt_0007`, `# cmt_0007` in Python, Makefiles and CMake files; same line count) that `import` restores. Set it with `export --comments hide` |
 | `strings` | `scrub` | `scrub` replaces mapped names inside strings, `keep` leaves them, `hide` replaces each string literal by an id and keeps its format skeleton (`"Sample rate: %d Hz\n"` -> `"str_0002 %d\n"`), restored on `import` (also around the AI's edits). `check --objects` compares machine code against a names-only twin, so it works with every string setting. Set it with `export --strings hide` |
 | `data_files` | `none` | `build`: text files that build files name (generated docs, symbol lists) are copied, so the project's own build works; with `none` they are listed in `.doppel/build_inputs.txt` and export prints a note. `copy`: also the data files the code reads, under their aliases. File and folder names in strings always get file-shaped aliases when strings are `scrub`/`hide` (`"InputFiles//"` -> `"dir_0001//"`, `"rec_01.dat"` -> `"file_0001.dat"`); with `copy`, every file in a folder the code names (or named itself) goes to the twin, so the twin program still finds its inputs. Import ignores these folders (no data or program output comes back). Set it with `export --data copy` |
 | `rename_files` | `true` (not set: `false` with a CMake build or build files that compute paths) | rename file names; `false` keeps file and folder names (and CMake target names), so the project's own build finds them |
 | `keep_test_names` | `true` | in a pytest project, keep `test_*` / `Test*` names, `pytest_*` hooks and pytest's fixture names so the twin's tests run (the names are visible); `false` hides them |
 | `rename_words` | `[]` | extra words to rename everywhere |
-| `build_names` | `keep` | `rename`: in Makefiles / CMake files, words made of the project's name parts (`TARGET := falcon_selftest`) get `w_` aliases, so the build produces a renamed binary. With `keep`, `check` reports them as leaks. Set it with `export --build-names rename` |
+| `build_names` | `rename` | `rename`: in Makefiles / CMake files, words made of the project's name parts (`TARGET := falcon_selftest`) get `w_` aliases, so the build produces a renamed binary, and the build's own options are renamed too (configure the twin with the twin's names). With `keep`, `check` reports them as leaks. Set it with `export --build-names keep` |
 | `sensitive_terms` | `[]` (`init`: your OS user name and git `user.name`) | words that `check` reports if still present in the twin (and `translate --to-twin` warns about): inside other words from 4 letters, as whole words under 4 |
+| `accept_file_names` | `false` | `true`: you accept that the twin keeps your file and folder names (CMake builds, `rename_files: false`); `check` then reports them in one hint line instead of failing |
 | `leak_allow` | `[]` | words and names `check` and `translate` accept (a public project name, a copyright holder); secret values and absolute paths are always reported |
 | `naming` | `kind` | `kind` (fn_/v_/T_/M_) or `opaque` (id_ for all) |
 
@@ -460,10 +468,11 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
 - **Parts of your names in comments and strings** (0.7.0b9): `scrub` replaces whole names, so
   `/* Falcon link self-test */` or `"FalconLinkKey01"` stay. `check` reports such parts (4+ letters, used in
   at least two of your names, `falcon` from `falcon_encrypt_block` and `FalconAesContext`) in comments and
-  strings of source files, as it does in build files. In comments and strings a part that is also a common
-  English word (`link`, `round`) is not reported on its own, unless it is one of your `sensitive_terms` or part
-  of the project's folder name: a codename such as `Atlas` or `Mercury` is always reported. Fix: `comments` /
-  `strings: hide`, or `leak_allow`.
+  strings of source files, as it does in build files. A part that is also a common English or technical word
+  (`link`, `round`, `symbol`, `frequency`, `samples`) is listed under `hints:`, not as a leak (0.7.0b10), unless
+  it is one of your `sensitive_terms`. The project's folder name counts the same way: a name made of such words
+  (`AudioSequence`) gives hints, a codename (`Atlas_fw`, `Mercury`) is always reported. Name-part leaks are
+  grouped by word, with a ready `leak_allow` line. Fix: `comments` / `strings: hide`, or `leak_allow`.
 - **Author lines** (0.7.0b9): `Author:`, `@author`, `Created by`, `Written by`, `Copyright (c) <year> <name>`
   and `__author__ = ...` lines left in the twin are leaks. `check` groups them by name (500 identical
   copyright headers are one entry with a count) and prints a `"leak_allow": [...]` line to copy, or use
@@ -502,19 +511,26 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
 - DoppelCode reduces what an AI sees; it does not make code unreadable. Function signatures, call structure, control
   flow and well-known algorithms stay visible in the twin, and a capable model can often tell what a program
   does.
-- With the default `scrub`, the rest of the text in comments and strings stays visible, including words that are
-  parts of your names (for example a product name inside a message or a key string). Use `hide` for code whose
-  comments or messages are sensitive.
+- With the default `strings: scrub` (and with `comments: scrub`), the rest of the text in strings (and comments)
+  stays visible, including words that are parts of your names (for example a product name inside a message or a
+  key string). Use `strings: hide` for code whose messages or keys are sensitive.
+- With `strings: hide`, every format specifier stays visible (`%d`, `%.1f`, `%1$d`, `%(rate)d`, `{0}`, `{x:.2f}`,
+  `${x}`); only the words are hidden. One known case: in Python, `"%(rate)d Hz" % {"rate": rate}` hides the dict
+  key `"rate"` on its own, so in the twin the key no longer matches `%(rate)d` and the line raises `KeyError` if
+  the twin runs it. Import restores both; the original is not affected.
 - Values are hidden only if you mark them (`secret_*`); `doppel secrets suggest` proposes candidates.
 - A withheld function cannot be edited by the AI: it describes the change in plain words and you apply it, or
   you release the body for one session (`doppel withhold release`), which is recorded.
 - A CMake regex that finds several macros by a shared prefix (curl: `"#define LIBCURL_VERSION( |_NUM )"`)
   cannot find them once they are renamed: add those macros to `keep`.
-- With a CMake build (or build files that compute file paths), DoppelCode keeps file and folder names unless the
-  config sets `"rename_files": true`, so the twin builds with the project's own build; file names are then
-  visible.
+- In CMake projects (or with build files that compute file paths), file and folder names stay visible in the
+  twin: DoppelCode keeps them unless the config sets `"rename_files": true`, so the twin builds with the project's
+  own build. `check` reports this as one finding ("File names kept for the CMake build: N files and folders")
+  and fails until you accept it once with `"accept_file_names": true`; after that it prints one hint line.
 - In a pytest project, test names (`test_*`, `Test*`), `pytest_*` hooks and pytest's fixture names are kept so
   the twin's tests run; they are visible to the AI. `"keep_test_names": false` hides them.
+- Comments in shell, Perl and other script files (`.sh`, `.pl`, `.bat`, ...) are not hidden yet, even with
+  `comments: hide`; author lines and your names in them stay visible. `check` reports them.
 - Leak scans and pilot results reduce risk; they are not a proof that nothing leaks. Review `check` output.
 
 ## Tests

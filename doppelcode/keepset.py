@@ -76,7 +76,11 @@ wcslen wcscpy wcscmp wprintf fwprintf swprintf
 """.split())
 
 # Words used as generated-name prefixes must never collide with these.
-ALWAYS_KEEP = C_KEYWORDS | C_STDLIB
+# GCC / Clang format archetypes in __attribute__((format(gnu_printf, 1, 2))) (0.7.0b10: curl's twin renamed
+# gnu_printf, and the compiler no longer checked its printf-style functions)
+FORMAT_ARCHETYPES = frozenset("printf scanf strftime strfmon gnu_printf gnu_scanf gnu_strftime ms_printf ms_scanf "
+                              "ms_strftime NSString CFString".split())
+ALWAYS_KEEP = C_KEYWORDS | C_STDLIB | FORMAT_ARCHETYPES
 
 
 def is_reserved(name: str) -> bool:

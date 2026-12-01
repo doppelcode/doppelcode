@@ -19,11 +19,19 @@ import re
 LIT_RE = re.compile(r'(?P<pre>(?:u8|[LuUfFrRbB]{1,2}|\$+@?|@\$*)?)(?P<q>"""|\'\'\'|["\'`])(?P<body>.*)(?P=q)\Z',
                     re.S)
 _LEGACY_LIT_RE = re.compile(r'(?P<pre>(?:u8|[LuUfFrRbB]{1,2}|\$+@?|@\$*)?)(?P<q>["\'`])(?P<body>.*)(?P=q)\Z', re.S)
-SPEC_RE = re.compile(r"\\(?:[0-7]{1,3}|x[0-9A-Fa-f]+|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)"
-                     r"|%%|%[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|L|z|j|t|I64|I32|I)?"
-                     r"[diouxXeEfgGcspnaA]"
+_ESC = r"\\(?:[0-7]{1,3}|x[0-9A-Fa-f]+|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)"
+_FLAGS = r"[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?"
+_CONV = r"(?:hh|h|ll|l|L|z|j|t|I64|I32|I)?[diouxXeEfgGcspnaA]"
+# 0.7.0b10: a positional (Java / C: %1$d) or named (Python: %(rate)d, logging's %(asctime)s) specifier, a lone
+# '%' with its flags at the very end of a literal (C: "Total: %" PRIu64), and a JavaScript template field
+# (`${x}`, the '$' kept) are specifiers too: before, they were hidden with the words.
+SPEC_RE = re.compile(_ESC + r"|%%|%(?:\d+\$|\([^()\n]*\))?" + _FLAGS + _CONV
+                     + r"|%" + _FLAGS + r"\Z"
                      r"|\{\{|\}\}"                       # escaped braces: f"{{ url }}" is text, not a field
+                     r"|\$\{[^{}\n]*\}"
                      r"|\{[^{}\n]*\}", re.S)
+# what 0.7.0b9 and older kept: placeholders in twins exported by them must still read as untouched
+_LEGACY_SPEC_RE = re.compile(_ESC + r"|%%|%" + _FLAGS + _CONV + r"|\{\{|\}\}|\{[^{}\n]*\}", re.S)
 _WORD_RE = re.compile(r"[^\W\d_]{2,}")     # "F1", "Hz", "dB" are words too (pilot round 4)
 
 
@@ -79,17 +87,21 @@ def is_raw(pre: str) -> bool:
     return "r" in pre.lower() or "@" in pre
 
 
-def _spec_tokens(body: str):
+def _spec_tokens(body: str, legacy: bool = False):
     """The specifiers, escapes, '{{' / '}}' and {fields} of a body, in order. A field is matched with its
-    nested braces: f"{header:{width}}" and f"{name + f'_{n}'}" are one field each (libopus scripts)."""
+    nested braces: f"{header:{width}}" and f"{name + f'_{n}'}" are one field each (libopus scripts). A
+    JavaScript template field keeps its '$' (`${x}`). ``legacy``: as 0.7.0b9 and older read it."""
+    spec_re = _LEGACY_SPEC_RE if legacy else SPEC_RE
     i, n = 0, len(body)
     while i < n:
         if body.startswith(("{{", "}}"), i):
             yield body[i:i + 2]
             i += 2
             continue
-        if body[i] == "{":
-            depth, j = 0, i
+        dollar = not legacy and body.startswith("${", i)
+        if body[i] == "{" or dollar:
+            k = i + 1 if dollar else i
+            depth, j = 0, k
             while j < n:
                 if body[j] == "{":
                     depth += 1
@@ -102,24 +114,24 @@ def _spec_tokens(body: str):
                 yield body[i:j + 1]
                 i = j + 1
                 continue
-            i += 1                                       # an unbalanced '{': text
+            i = k + 1                                    # an unbalanced '{': text
             continue
-        m = SPEC_RE.match(body, i)
-        if m and m.end() > i and not m.group(0).startswith("{"):
+        m = spec_re.match(body, i)
+        if m and m.end() > i and not m.group(0).startswith(("{", "${")):
             yield m.group(0)
             i = m.end()
             continue
         i += 1
 
 
-def skeleton(body: str, raw: bool = False, quote: str = "", fstring: bool = False) -> str:
+def skeleton(body: str, raw: bool = False, quote: str = "", fstring: bool = False, legacy: bool = False) -> str:
     """The specifiers, escapes and {fields} of a literal body. In a plain string, a {field} that holds the
     literal's own quote character is prose ({"xlim_changed", ...} in a docstring), not a format field: left
     out. In an f-string every field is code and stays."""
     q = "" if fstring else quote[:1]
-    return "".join(t if t.startswith("\\") else " " + t for t in _spec_tokens(body)
+    return "".join(t if t.startswith("\\") else " " + t for t in _spec_tokens(body, legacy)
                    if not (raw and t.startswith("\\")) and not (q and t.startswith("{") and t != "{{"
-                                                                and q in t))
+                                                                and q in t))   # `${...}` is always code
 
 
 def hide_literal(token: str, store: dict[str, str], ids: dict[str, str], alloc, shown: str | None = None) -> str:
@@ -174,9 +186,9 @@ def restore_literal(token: str, store: dict[str, str], id_re: re.Pattern) -> str
         for rx in (LIT_RE, _LEGACY_LIT_RE):    # cobf <= 0.6.2 read '"""' as '"' + body '""...""'
             om = rx.match(orig)
             if om and token in (f'{om.group("pre")}{om.group("q")}{hits[0].group(0)}'
-                                f'{skeleton(om.group("body"), is_raw(om.group("pre")), q, "f" in om.group("pre").lower())}'
+                                f'{skeleton(om.group("body"), is_raw(om.group("pre")), q, "f" in om.group("pre").lower(), old)}'
                                 f'{om.group("q")}'
-                                for q in (om.group("q"), "")):
+                                for q in (om.group("q"), "") for old in (False, True)):
                 return orig                   # untouched placeholder
     out, last = [], 0
     for i, h in enumerate(hits):

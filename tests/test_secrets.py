@@ -109,7 +109,8 @@ class MarkingTests(SecretTestBase):
         src = ('import numpy\n\n\ndef f(x, a):\n    for i in range(3):\n        x[i] *= 3.0\n'
                '    y = a * 3. + 0.2\n    print("%.2f %5.2f {:.2f}" % (y, 0.2, 3), f"{y:.2f}")\n'
                '    return x[3] + 0.2  # cut at 0.2, 3 taps\n')
-        orig, twin = self.project({"m.py": src}, {"secret_values": ["3.0", "0.2f"], "strings": "keep"})
+        orig, twin = self.project({"m.py": src}, {"secret_values": ["3.0", "0.2f"], "strings": "keep",
+                                                  "comments": "scrub"})
         text = self.twin_py(twin).read_text(encoding="utf-8")
         self.assertIn("range(3)", text)                                  # the integer 3 is not 3.0
         self.assertIn("x[3]", text)
@@ -282,7 +283,8 @@ class Regressions154(SecretTestBase):
 
 class MarkingTests2(SecretTestBase):
     def test_values_in_comments_and_strings_are_aliased_in_scrub_mode(self):
-        orig, twin = self.project({"m.py": PY}, {"secret_symbols": ["cutoff"], "strings": "scrub"})
+        orig, twin = self.project({"m.py": PY}, {"secret_symbols": ["cutoff"], "strings": "scrub",
+                                                 "comments": "scrub"})
         text = self.twin_py(twin).read_text(encoding="utf-8")
         self.assertRegex(text, r"# \w+ is K_\d{4} Hz")
         self.assertRegex(text, r'"limit K_\d{4}"')
@@ -398,7 +400,7 @@ int32_t filter_step(const int16_t *x);
 
 
 class CSecretTests(SecretTestBase):
-    CONFIG = {"secret_symbols": ["FILTER_GAIN", "k_taps"], "secret_values": ["30000"]}
+    CONFIG = {"secret_symbols": ["FILTER_GAIN", "k_taps"], "secret_values": ["30000"], "comments": "scrub"}
 
     def test_c_marking_dummy_header_and_machine_code(self):
         orig, twin = self.project({"src/filter.c": C_SRC, "src/filter.h": C_HDR}, self.CONFIG)
