@@ -26,7 +26,8 @@ SAMPLE = ROOT / "samples" / "aes_project"
 
 class NightBase(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="doppel_night_"))
+        # resolved: a temp folder reached by an 8.3 short name (the CI runner's user folder) has one spelling everywhere
+        self.tmp = Path(tempfile.mkdtemp(prefix="doppel_night_")).resolve()
         self.home = self.tmp / "home"
         self._env = os.environ.get("DOPPELCODE_HOME")
         os.environ["DOPPELCODE_HOME"] = str(self.home)
