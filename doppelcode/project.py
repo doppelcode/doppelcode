@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import pyparse, scriptcomments
+from . import pyparse, scriptcomments, secretscan
 from . import (aliascheck, analyze, commentkeep, declare, encodingfix, headers, languages, ledger, lexer, merge, pyharvest, secretconst,
                strhide, toolchains, withhold)
 from .languages import LANGUAGES, is_code
@@ -115,6 +115,20 @@ class ExportReport:
     session: str = ""                                             # ledger session of this export
     bodies_logged: int = 0                                        # function bodies newly made available
     over_budget: list[str] = field(default_factory=list)          # folders exported over their budget
+    created: list[str] = field(default_factory=list)              # L2: folders created for the twin
+    moved_from: str = ""                                          # L1: the twin folder the last export used
+    removed_from_twin: list[str] = field(default_factory=list)    # L4: files no longer exported (project paths)
+    new_in_twin: list[str] = field(default_factory=list)          # L11: files new since the last export
+
+
+@dataclass
+class DiscardReport:
+    """import --discard (b12): twin paths only."""
+    dry_run: bool = False
+    restored: list[str] = field(default_factory=list)     # changed or deleted by the AI, back to the twin base
+    removed: list[str] = field(default_factory=list)      # created by the AI, deleted from the twin
+    refused: list[str] = field(default_factory=list)      # "file: why" (no base copy, or a base that changed)
+    unsafe: list[str] = field(default_factory=list)       # links / junctions in the twin, not followed
 
 
 @dataclass
@@ -148,7 +162,7 @@ PREVIEW_MANIFEST = ".doppel-preview.json"
 
 # Leak kinds, most serious first: secret values and absolute paths are always listed first and are never
 # suppressed by "leak_allow".
-LEAK_KINDS = ("secret value", "absolute path", "user name", "sensitive term", "author line", "renamed name",
+LEAK_KINDS = ("secret pattern", "secret value", "absolute path", "user name", "sensitive term", "author line", "renamed name",
               "name part", "file name")
 
 # A line that names a person or a company as the code's author or owner, which comments: scrub keeps (0.7.0b9):
@@ -159,7 +173,8 @@ AUTHOR_LINE_RE = re.compile(
     r"^[\s/*#;!'\"<>-]*(?:"
     r"[@\\](?:authors?|maintainers?)\b\s*:?|(?:authors?|maintainers?)\s*:"
     r"|(?:created|written|developed|maintained)\s+by\b\s*:?"
-    rf"|copyright\b\s*(?:(?:\(c\)|\u00a9)\s*(?:{_YEARS})?|{_YEARS})"
+    # 0.7.0b12: also after a key ('c: Copyright (C) ...' in Markdown front matter, 'x = "Copyright 2020 ..."')
+    rf"|(?:[A-Za-z][\w-]{{0,30}}[ \t]*[:=][ \t]*['\"]?)?copyright\b\s*(?:(?:\(c\)|\u00a9)\s*(?:{_YEARS})?|{_YEARS})"
     r"|__(?:author|maintainer|copyright)__\s*=\s*[rbuRBU]?['\"]"
     r")\s*(?P<who>.*)", re.I)
 _AUTHOR_END_RE = re.compile(r"\s*(?:<|\(|,|;|\*/|-->|['\"]|\.\s|\s-\s|\s{2,}|$)")
@@ -182,6 +197,8 @@ class CheckReport:
     roundtrip_failures: list[str] = field(default_factory=list)
     leaks: list[str] = field(default_factory=list)
     hints: list[str] = field(default_factory=list)      # names spelled out in prose: worth a look, not a failure
+    # b12 (A2): a high-entropy value for a password / secret / token name that reaches the twin (masked)
+    secret_hints: list[str] = field(default_factory=list)
     # (file, line, [(kind, text)]) of every leak line, most serious first (LEAK_KINDS order); line 0 = file name
     leak_items: list[tuple[str, int, list[tuple[str, str]]]] = field(default_factory=list)
     leaks_file: str = ""                                # the full list (.doppel/leaks.txt)
@@ -264,22 +281,99 @@ class Project:
     # -- locations -------------------------------------------------------
     @property
     def twin(self) -> Path:
+        """The twin the last export wrote (import, check and discard work on it). ``export`` writes to
+        ``export_target()``, where the config wins (b12 night L1)."""
         if self._twin_override:
             return self._twin_override
         remembered = self.vault.data.get("twin")
         if remembered and not self.copy_of:
             return Path(remembered).resolve()       # an older vault may hold another spelling (8.3, case)
+        return self.export_target()
+
+    def _tag(self, n: int = 6) -> str:
+        return hashlib.sha1(str(self.root).lower().encode()).hexdigest()[:n]
+
+    def configured_twin(self) -> Path | None:
+        """The twin folder the config asks for, or None. ``twin_dir`` is the exact twin folder; ``twin_root`` is a
+        parent folder that gets ``twin_<hash>`` inside it. With both, ``twin_dir`` wins (export notes it)."""
+        remembered = self.vault.data.get("twin")
         if self.cfg["twin_dir"]:
-            p = Path(self.cfg["twin_dir"])
+            p = Path(os.path.expanduser(str(self.cfg["twin_dir"])))
             p = (p if p.is_absolute() else self.root / p).resolve()
-            if not (self.copy_of and same_path(p, remembered)):
+            if not (self.copy_of and same_path(p, remembered)):   # a copied config would share the other twin
                 return p
-        tag = hashlib.sha1(str(self.root).lower().encode()).hexdigest()[:6]
         if self.cfg.get("twin_root"):                  # 0.7.0b11 (A6): a neutral folder for new twins
             base = Path(os.path.expanduser(str(self.cfg["twin_root"])))
-            return ((base if base.is_absolute() else self.root / base) / f"twin_{tag}").resolve()
+            return ((base if base.is_absolute() else self.root / base) / f"twin_{self._tag()}").resolve()
+        return None
+
+    def export_target(self) -> Path:
+        """Where export writes the twin. b12 night (L1): ``--out``, then the config (``twin_dir``, ``twin_root``),
+        then the folder the last export used, then ``<parent>/twin_<hash>``. Before, the remembered folder won
+        over the config, so a twin_root set after the first export was never used."""
+        if self._twin_override:
+            return self._twin_override
+        configured = self.configured_twin()
+        if configured is not None:
+            return configured
+        remembered = self.vault.data.get("twin")
+        if remembered and not self.copy_of:
+            return Path(remembered).resolve()
+        tag = self._tag()
         old = self.root.parent / f"obf_{tag}"          # the default name before 0.7.0b9
         return old if old.is_dir() else self.root.parent / f"twin_{tag}"
+
+    def _check_twin_place(self, twin: Path) -> None:
+        """The twin never goes inside the project (an agent opening it would sit in the original's tree, and the
+        original's tools would see the twin), and the project never inside the twin."""
+        t = os.path.normcase(os.path.realpath(twin))
+        r = os.path.normcase(os.path.realpath(self.root))
+        if t == r or t.startswith(r.rstrip(os.sep) + os.sep):
+            raise DoppelError(f"the twin folder {twin} is inside the project. Use a folder outside it: twin_root / "
+                              "twin_dir in .doppel/config.json (null when not used) or --out")
+        if r.startswith(t.rstrip(os.sep) + os.sep):
+            raise DoppelError(f"the project is inside the twin folder {twin}. Use a folder outside the project")
+
+    def _ensure_twin_parent(self, twin: Path) -> list[str]:
+        """L2: the folder that holds the twin (twin_root, or twin_dir's parent) is created when missing, owner-only
+        on Linux and macOS. Returns the folders created. A folder that cannot be created stops the export: the
+        twin is never written to another place instead."""
+        created: list[str] = []
+        missing = []
+        p = twin.parent
+        while not p.exists():
+            missing.append(p)
+            if p.parent == p:
+                break
+            p = p.parent
+        for d in reversed(missing):
+            try:
+                d.mkdir()
+                if os.name != "nt":
+                    os.chmod(d, 0o700)
+            except OSError as e:
+                raise DoppelError(f"cannot create the twin folder {d}: {e.strerror or e}. The twin was not written "
+                                  "anywhere else; fix twin_root / twin_dir in .doppel/config.json (or --out)") from e
+            created.append(str(d))
+        if p.exists() and not p.is_dir():
+            raise DoppelError(f"cannot use {p} for the twin: it is a file, not a folder")
+        return created
+
+    def _own_twin_marker(self, twin: Path) -> bool:
+        """True when ``twin`` holds a DoppelCode twin marker made for this project (its id, or, for a marker from
+        before b12 night, a folder named twin_<hash> / obf_<hash> of this project)."""
+        marker = twin / TWIN_MARKER
+        if not marker.is_file() or marker.is_symlink():
+            return False
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict) or data.get("doppelcode") != "twin":
+            return False
+        if data.get("id"):
+            return data["id"] == self._tag(12)
+        return twin.name in (f"twin_{self._tag()}", f"obf_{self._tag()}")
 
     def twin_path_words(self) -> list[str]:
         """Sensitive terms and parts of the project name (3+ letters) in the twin's full path (A6): the agent sees
@@ -355,13 +449,16 @@ class Project:
         files: list[SourceFile] = []
         skipped: list[str] = []
         twin = self.twin
+        # a DoppelCode twin inside the project (an older --out into it, or a hand-edited twin_dir) is never project
+        # code: every folder that holds a twin marker is left out
+        twins_inside = [m.parent for m in self.root.rglob(TWIN_MARKER) if m.is_file()]
         for path in sorted(self.root.rglob("*")):
             if not path.is_file():
                 continue
-            if twin == path or twin in path.parents:
+            if twin == path or twin in path.parents or any(t in path.parents for t in twins_inside):
                 continue
             rel = path.relative_to(self.root).as_posix()
-            if path_matches(rel, self.cfg["ignore"] + [STATE_DIR, LEGACY_STATE_DIR]):
+            if path_matches(rel, self.cfg["ignore"] + [STATE_DIR, LEGACY_STATE_DIR, STATE_DIR + ".bak"]):
                 continue
             data = path.read_bytes()
             if path_matches(rel, self.cfg["exclude"]):
@@ -735,6 +832,7 @@ class Project:
                         comment_store=self.vault.data.setdefault("comments", {}),
                         comment_alloc=alloc_comment)
         tr.library_keys = self._library_keys      # 'max_input_channels' of a library dict: never hidden
+        self._output_strings(tr, cfg)
         every = [f.rel for f in files] + list(other_files or [])
         tr.copied_names = {f.rel.rsplit("/", 1)[-1] for f in files if not f.excluded}
         tr.path_words = ({r.rsplit("/", 1)[-1].split(".", 1)[0] for r in every}
@@ -856,6 +954,13 @@ class Project:
                     out[(f.rel, fn.symbol)] = n
         return out
 
+    @staticmethod
+    def _output_strings(tr: Translator, cfg: dict) -> None:
+        """b12 (A3): hide_output_strings / output_functions on a forward translator (strings scrub or keep; with
+        hide every literal is hidden anyway)."""
+        tr.hide_output = bool(cfg.get("hide_output_strings")) and cfg["strings"] in ("scrub", "keep")
+        tr.output_functions = frozenset(str(f) for f in cfg.get("output_functions") or [])
+
     def reverse_translator(self) -> Translator:
         """Inverse of every mapping ever issued (so old names the AI still uses are restored too)."""
         words = self.vault.words
@@ -917,6 +1022,63 @@ class Project:
                 pending.append(f"deleted  {rel}")
         return pending
 
+    def discard_twin(self, only: list[str] | None = None, dry_run: bool = False) -> "DiscardReport":
+        """b12 (A1): reject the AI's changes in the twin. A file it changed or deleted gets the copy export wrote
+        (.doppel/twin_base) back, after its hash is checked against the baseline (a base that changed since is
+        refused); a file it created is deleted. ``only``: project paths or twin paths (default: every change).
+        Writes only inside the twin, never to the project; links and junctions in the twin are not followed."""
+        baseline = self.vault.baseline
+        by_twin = {b["twin"]: o for o, b in baseline.items()}
+        current = self._twin_files()
+        twin = self.twin
+        changed = [t for t, p in current.items()
+                   if t in by_twin and sha(p.read_bytes()) != baseline[by_twin[t]].get("twin_sha")]
+        created = [t for t in current if t not in by_twin]
+        deleted = [t for t in by_twin if t not in current and not (twin / t).exists()
+                   and not path_matches(t, self.cfg["twin_ignore"])]
+        wanted: set[str] | None = None
+        if only:
+            wanted = set()
+            for item in only:
+                rel = item.replace("\\", "/").strip("/")
+                if rel in baseline:
+                    wanted.add(baseline[rel]["twin"])
+                elif rel in by_twin or rel in current:
+                    wanted.add(rel)
+                else:
+                    raise DoppelError(f"--only {item}: neither a project file nor a twin file DoppelCode knows")
+        pick = (lambda items: [t for t in items if t in wanted]) if wanted is not None else (lambda items: items)
+        rep = DiscardReport(dry_run=dry_run)
+        rep.unsafe = list(getattr(self, "twin_unsafe", []))
+        for rel in sorted(pick(changed) + pick(deleted)):
+            base = self.twin_base_dir / rel
+            if not base.is_file():
+                rep.refused.append(f"{rel}: no copy in {self.state_dir.name}/twin_base (export again)")
+                continue
+            data = base.read_bytes()
+            if sha(data) != baseline[by_twin[rel]].get("twin_sha"):
+                rep.refused.append(f"{rel}: {self.state_dir.name}/twin_base/{rel} changed since DoppelCode wrote it")
+                continue
+            dest = twin / rel
+            self._check_twin_dest(dest)
+            if not dry_run:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.exists():
+                    os.chmod(dest, 0o666)          # a file left read-only (build files during an agent run)
+                dest.write_bytes(data)
+            rep.restored.append(rel)
+        for rel in sorted(pick(created)):
+            dest = twin / rel
+            self._check_twin_dest(dest)
+            if not dry_run:
+                dest.unlink()
+                parent = dest.parent
+                while parent != twin and self._inside_twin(parent) and not any(parent.iterdir()):
+                    parent.rmdir()
+                    parent = parent.parent
+            rep.removed.append(rel)
+        return rep
+
     # -- export ----------------------------------------------------------
     def forward(self, tr: Translator, f: SourceFile) -> tuple[str, bytes]:
         if f.excluded or f.mode == VERBATIM_MODE:
@@ -951,7 +1113,9 @@ class Project:
         elif self._has_hash_comments(f.rel):
             out = tr.build_text(self._hide_abs_paths(text), self._is_cmake(f.rel))
         elif self._is_packaging(f.rel):
-            out = tr.path_text(self._hide_abs_paths(text))
+            kind = scriptcomments.script_kind(f.rel, text)          # 0.7.0b12: toml / requirements comments
+            out = tr.script_text(self._hide_abs_paths(text), kind, tr.path_text) if kind \
+                else tr.path_text(self._hide_abs_paths(text))
         elif kind := scriptcomments.script_kind(f.rel, text):
             out = tr.script_text(self._hide_abs_paths(text), kind)        # 0.7.0b11: script comments
         else:
@@ -1001,13 +1165,32 @@ class Project:
 
     def export(self, force: bool = False, allow_over_budget: bool = False) -> ExportReport:
         """``allow_over_budget``: export even when a folder goes over its exposure budget (logged)."""
-        twin = self.twin
-        twin_fresh = not (twin.is_dir() and any(twin.iterdir())) or not same_path(self.vault.data.get("twin"), twin)
-        if self.vault.exists and twin.exists():
-            pending = self.pending_twin_changes()
-            if pending and not force:
-                raise DoppelError("the twin has changes that were not imported yet (run 'import' first, "
-                                "or 'export --force' to discard them):\n  " + "\n  ".join(pending))
+        remembered = self.vault.data.get("twin")
+        twin = self.export_target()
+        moved = bool(remembered) and not self.copy_of and not same_path(remembered, twin)
+        if self.cfg["twin_dir"] and self.cfg.get("twin_root") and not self._twin_override:
+            self.auto_notes.append("both twin_dir and twin_root are set in .doppel/config.json: twin_dir (the exact "
+                                   "twin folder) is used, twin_root (a parent folder for twin_<hash>) is ignored")
+        # L3: only a twin that exists and holds files can have changes the AI made. A twin folder that was deleted
+        # (or emptied) gets a fresh twin; a twin that moves (new twin_root / twin_dir) is checked at its old place.
+        if self.vault.exists and not self.copy_of:
+            old = Path(remembered).resolve() if remembered else twin
+            if _has_files(old):
+                saved, self._twin_override = self._twin_override, old
+                try:
+                    pending = self.pending_twin_changes()
+                finally:
+                    self._twin_override = saved
+                if pending and not force:
+                    where = (f"the twin moves to {twin} (config), but the old twin {old} has changes that were not "
+                             "imported yet" if moved else "the twin has changes that were not imported yet")
+                    raise DoppelError(f"{where} (run 'import' first, 'import --discard' to drop them, or "
+                                      "'export --force' to discard them):\n  " + "\n  ".join(pending))
+        self.auto_notes += [n for n in self.cfg.get("config_notes", []) if n not in self.auto_notes]
+        self._check_twin_place(twin)
+        report_created = self._ensure_twin_parent(twin)
+        self._twin_override = twin            # every helper below works on the target
+        twin_fresh = not _has_files(twin) or not same_path(remembered, twin)
         files, skipped = self.scan()
         unresolved = [r for r in skipped if r.endswith((".doppel-merge", ".doppel-incoming", ".cobf-merge",
                                                          ".cobf-incoming"))]
@@ -1015,11 +1198,15 @@ class Project:
             raise DoppelError("unresolved AI changes from the last import - merge them into the original and "
                             "delete these files first (export would drop the AI change from the twin):\n  "
                             + "\n  ".join(unresolved))
-        if (twin.is_dir() and any(twin.iterdir()) and not force
-                and not same_path(self.vault.data.get("twin"), twin)):
-            raise DoppelError(f"the twin folder {twin} is not empty and was not created by DoppelCode for this project. "
-                            "Choose an empty or new folder (or use --force to write into it anyway).")
-        report = ExportReport(twin=twin, skipped=skipped)
+        own_old_twin = False
+        if twin.is_dir() and any(twin.iterdir()) and not same_path(remembered, twin):
+            # a twin of this project the vault does not know (the .doppel folder was deleted and made again, L4/L5)
+            own_old_twin = self._own_twin_marker(twin)
+            if not (force or own_old_twin):
+                raise DoppelError(f"the twin folder {twin} is not empty and was not created by DoppelCode for this "
+                                  "project. Choose an empty or new folder (or use --force to write into it anyway).")
+        report = ExportReport(twin=twin, skipped=skipped, created=report_created,
+                              moved_from=str(Path(remembered)) if moved else "")
         events, over = self._exposure_events(files, twin_fresh)
         if over and not allow_over_budget:
             raise DoppelError("this export would put folders over their exposure budget:\n  " + "\n  ".join(over)
@@ -1035,15 +1222,38 @@ class Project:
                                 f"{outputs[twin_rel][0].rel}, {f.rel}")
             outputs[twin_rel] = (f, data)
 
-        # Remove files this tool wrote earlier that are no longer produced.
-        for b in self.vault.baseline.values():
+        # L11: files new to the twin since the last export (the first export of a project lists none)
+        previous = {b["twin"] for b in self.vault.baseline.values()}
+        if not previous and own_old_twin:
+            previous = set(self._twin_files())
+        if previous:
+            report.new_in_twin = sorted(f.rel for t, (f, _) in outputs.items() if t not in previous)
+        # Remove files this tool wrote earlier that are no longer produced (L4: and list them).
+        for orig_rel, b in self.vault.baseline.items():
             if b["twin"] not in outputs:
                 stale = twin / b["twin"]
                 if stale.is_file() and not stale.is_symlink() and self._inside_twin(stale):
                     stale.unlink()
+                    report.removed_from_twin.append(orig_rel)
+        if own_old_twin:
+            # L4/L5: this project's twin, but the vault was made again: files the new export does not write are
+            # left from the old config (a file added to "ignore" since, for example) and are removed
+            keep = set(outputs) | set(AGENT_NOTE_FILES) | {TWIN_MARKER, secretconst.PY_MODULE + ".py",
+                                                           secretconst.C_HEADER}
+            for rel, p in self._twin_files().items():
+                if rel not in keep and p.is_file() and not p.is_symlink() and self._inside_twin(p):
+                    p.unlink()
+                    report.removed_from_twin.append(rel)
+        report.removed_from_twin.sort()
         new_baseline = {}
         twin_idents: set[str] = set()
-        twin.mkdir(parents=True, exist_ok=True)
+        if not twin.exists():
+            try:
+                twin.mkdir()
+                if os.name != "nt":
+                    os.chmod(twin, 0o700)                  # owner-only, like the extension's twin folders
+            except OSError as e:
+                raise DoppelError(f"cannot create the twin folder {twin}: {e.strerror or e}") from e
         for twin_rel, (f, data) in outputs.items():
             dest = twin / twin_rel
             self._check_twin_dest(dest)
@@ -1106,7 +1316,9 @@ class Project:
             raise DoppelError(f"the project has its own {TWIN_MARKER}; DoppelCode needs that name to mark the twin")
         marker = twin / TWIN_MARKER
         self._check_twin_dest(marker)
-        marker.write_text(TWIN_MARKER_TEXT, encoding="utf-8")
+        # the id is a hash of the project's path (never the path): a later export knows its own twin by it
+        marker.write_text(TWIN_MARKER_TEXT.replace('"format": 1,', f'"format": 1,\n "id": "{self._tag(12)}",'),
+                          encoding="utf-8")
         # the notes and the marker are DoppelCode's: import never reads them as the AI's edits
         self.vault.data["notes_twin"] = report.agent_notes + [TWIN_MARKER]
         _remove_empty_dirs(twin, self._inside_twin)
@@ -1471,6 +1683,7 @@ class Project:
                         string_store=self.vault.data.setdefault("strings", {}), string_alloc=no_new_ids,
                         hide_comments=cfg["comments"] == "hide",
                         comment_store=self.vault.data.setdefault("comments", {}), comment_alloc=no_new_ids)
+        self._output_strings(tr, cfg)
         try:
             return tr.code_source(decode(base), mode)
         except (LookupError, ValueError):
@@ -2035,6 +2248,21 @@ class Project:
                     words = re.findall(r"[^\W\d_]{3,}", t.text) if t.kind == lexer.STRING else []
                     if len(words) >= 3 and not STRING_ID_RE.search(t.text) and len(words) > example_words:
                         example, example_words = t.text, len(words)
+            # b12 (A2): credentials by their format (API keys, private keys, JWTs, connection string passwords): one
+            # pass over the file; a high-entropy value for a password / token name is a hint
+            for h in secretscan.scan(text, allow):
+                if not h.hint:
+                    items_of.setdefault((rel, text.count("\n", 0, h.start) + 1), set()).add(("secret pattern",
+                                                                                             h.label()))
+            # the hint needs the name (password, token), which the twin has renamed: the original is read, and a
+            # value is reported only when it still reaches the twin (strings: hide removes it)
+            orig_rel = orig_of.get(rel)
+            if orig_rel and (self.root / orig_rel).is_file():
+                with __import__("contextlib").suppress(OSError, UnicodeDecodeError):
+                    otext = decode((self.root / orig_rel).read_bytes())
+                    for h in secretscan.scan(otext, allow):
+                        if h.hint and h.raw in text:
+                            rep.secret_hints.append(f"{orig_rel}:{otext.count(chr(10), 0, h.start) + 1}: {h.label()}")
             if tr.secret_plan.active:
                 mode = self.vault.baseline.get(orig_of.get(rel, ""), {}).get("mode")
                 lang = mode if mode and is_code(mode) else None
@@ -2695,6 +2923,16 @@ def unsafe_includes(text: str, depth: int | None = None, rel: str | None = None,
         if here is None or any(_inside_after(d.split("/") if d else [], parts) is None for d in inc_dirs or []):
             out.append(m.group(1))
     return out
+
+
+def _has_files(folder: Path) -> bool:
+    """True when ``folder`` is a folder that holds at least one file (in any subfolder; links not followed)."""
+    if not folder.is_dir():
+        return False
+    for _dirpath, _dirs, names in os.walk(folder):
+        if names:
+            return True
+    return False
 
 
 def _remove_empty_dirs(root: Path, inside=None) -> None:

@@ -18,6 +18,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+# export through the CLI keeps a config backup in the per-user folder: a temporary one in tests
+os.environ.setdefault("DOPPELCODE_HOME", __import__("tempfile").mkdtemp(prefix="doppel_home_"))
 
 from doppelcode import cli  # noqa: E402
 from doppelcode.config import state_dir_name  # noqa: E402

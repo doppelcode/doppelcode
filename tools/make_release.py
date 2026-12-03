@@ -16,6 +16,8 @@ What stays out of the public release, and why:
   .doppel/, .cobf/, obf_*/   DoppelCode state (vaults hold real names; .cobf is the old name) and twins
   build/, dist/, *.egg-info, __pycache__   packaging and cache output
   tools/ai_session_sim.py                  needs msgobf (the message tool), which the release does not contain
+  tools/model_tests.py, tests/test_model_tests.py   the multi-model and token-cost test harness: runs on the
+                                           local libopus copy and vendor accounts (internal testing)
 
 The private names to search for (people, companies, local drives) are read from --terms, a file kept outside
 the repository, so this script itself can be published.
@@ -36,7 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # never published: pilot material (copies of real projects), local workspaces, large-project tests, internal
 # docs (plans, handoffs, pricing), DoppelCode state (.doppel, the old .cobf) and twins, caches, packaging output
 EXCLUDE = ["pilot/*", "WS/*", "BigProjectsTests/*", "docs/*", "*/.doppel/*", ".doppel/*", "*/.cobf/*", ".cobf/*", "obf_*/*", "*/obf_*/*",
-           "*__pycache__*", "*.pyc", "build/*", "dist/*", "*.egg-info/*", "release/*", "tools/ai_session_sim.py"]
+           "*__pycache__*", "*.pyc", "build/*", "dist/*", "*.egg-info/*", "release/*", "tools/ai_session_sim.py",
+           "tools/model_tests.py", "tests/test_model_tests.py"]
 
 # The only files under docs/ that are released (the README shows them). Everything else in docs/ stays out, so
 # a file added there later cannot go public by accident: list it here on purpose.

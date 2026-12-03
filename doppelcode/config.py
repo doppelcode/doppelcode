@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import hashlib
 import json
+import os
+import shutil
+import time
 from pathlib import Path
 
 STATE_DIR = ".doppel"
@@ -59,6 +63,10 @@ DEFAULT_CONFIG: dict = {
                                       # | "copy": also the data files the code names, renamed
     "strings": "scrub",               # "keep" | "scrub" (names only) | "hide" (literal -> "str_0001 %d\n");
                                       # default "hide" when functions are withheld or secrets are marked
+    "hide_output_strings": False,     # b12 (A3): hide string literals passed to output-only calls (printf, puts,
+                                      # print, logging) even with strings scrub / keep; a config without the key
+                                      # keeps the old behavior; init writes true
+    "output_functions": [],           # b12 (A3): the project's own output-only calls (log macros: LOG_INFO)
     "rename_files": True,             # not set: false when the project has a CMake build (or a build file
                                       # that computes file paths), so the twin builds with it
     "keep_test_names": True,          # pytest projects: test_* / Test* / pytest_* names and pytest's fixture
@@ -107,10 +115,26 @@ def user_config(root: Path) -> dict:
     return user
 
 
+NULL_TEXTS = ("", "null", "none")
+
+
 def load_config(root: Path) -> dict:
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     user = user_config(root)
     cfg.update(user)
+    # b12: twin_dir / twin_root win over the folder an earlier export used, so a hand-edited "null" (text, in
+    # quotes) would be a folder named null inside the project. Empty or null-like text means "not set"
+    cfg["config_notes"] = []
+    for key in ("twin_dir", "twin_root"):
+        v = cfg.get(key)
+        if isinstance(v, str) and v.strip().lower() in NULL_TEXTS:
+            if v.strip():
+                cfg["config_notes"].append(f'{key} is the text "{v}" in .doppel/config.json: treated as not set '
+                                           f'(write {key}: null without quotes, or a folder path)')
+            cfg[key] = None
+        elif v is not None and not isinstance(v, str):
+            raise ValueError(f"{root / state_dir_name(root) / 'config.json'}: {key} must be a folder path or null, "
+                             f"not {json.dumps(v)}")
     # Withheld functions / secret constants: user-facing strings would still tell the purpose and the
     # features ("ACCURATE REAL-TIME GENDER VOICE DETECTOR", pilot round 2 R2.3), so strings are hidden
     # unless the project sets "strings" itself.
@@ -134,6 +158,7 @@ def write_default_config(root: Path, sensitive_terms: list[str] | None = None) -
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         data = {k: v for k, v in DEFAULT_CONFIG.items() if k not in AUTO_KEYS}
+        data["hide_output_strings"] = True      # b12 (A3): on for new projects
         if sensitive_terms:
             data["sensitive_terms"] = list(sensitive_terms)
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -154,10 +179,83 @@ def set_config_value(root: Path, key: str, value) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if data.get(key) != value:
+        if path.exists():                     # b12 night (L5): the config before every change DoppelCode makes
+            shutil.copy2(path, path.with_name("config.json.bak"))
         data[key] = value
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         tmp.replace(path)
+    return path
+
+
+# -- config backups (b12 night, L5) ------------------------------------------------------------------------------
+# Deleting .doppel and running init again used to reset "ignore" and "sensitive_terms" silently. Export now keeps
+# a copy of the project's config outside the project and outside the twin (never in the twin: the agent would read
+# the sensitive terms there), in a per-user folder, owner-only on Linux and macOS.
+
+def _user_state_home() -> Path:
+    """Per-user DoppelCode folder: DOPPELCODE_HOME, or ~/.doppelcode."""
+    env = os.environ.get("DOPPELCODE_HOME")
+    return Path(env).expanduser() if env else Path.home() / ".doppelcode"
+
+
+def project_id(root: Path) -> str:
+    """A hash of the project's path: names the project's backup without writing its path into a file name."""
+    return hashlib.sha1(str(Path(root).resolve()).lower().encode()).hexdigest()[:12]
+
+
+def backup_path(root: Path) -> Path:
+    return _user_state_home() / "config_backups" / f"{project_id(root)}.json"
+
+
+def save_config_backup(root: Path) -> Path | None:
+    """Copy the project's config.json to the per-user backup (written on every export). None when the project has
+    no config or the backup cannot be written (a backup never stops an export)."""
+    src = root / state_dir_name(root) / "config.json"
+    if not src.is_file():
+        return None
+    dest = backup_path(root)
+    try:
+        config = json.loads(src.read_text(encoding="utf-8"))
+        if not dest.parent.exists():
+            dest.parent.mkdir(parents=True)
+            if os.name != "nt":
+                os.chmod(dest.parent, 0o700)
+                os.chmod(dest.parent.parent, 0o700)
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"saved": time.strftime("%Y-%m-%d %H:%M"), "config": config}, indent=2) + "\n",
+                       encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        tmp.replace(dest)
+        return dest
+    except (OSError, ValueError):
+        return None
+
+
+def find_previous_config(root: Path) -> tuple[Path, dict] | None:
+    """A config this project had before (for init after .doppel was deleted): <project>/.doppel.bak/config.json,
+    .doppel/config.json.bak, then the per-user backup. Returns (where, config) or None."""
+    candidates = [root / (STATE_DIR + ".bak") / "config.json", root / STATE_DIR / "config.json.bak",
+                  backup_path(root)]
+    for p in candidates:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if p == candidates[-1]:
+            data = data.get("config") if isinstance(data, dict) else None
+        if isinstance(data, dict) and data and not (set(data) - set(DEFAULT_CONFIG)):
+            return p, data
+    return None
+
+
+def restore_config(root: Path, data: dict) -> Path:
+    path = root / state_dir_name(root) / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        shutil.copy2(path, path.with_name("config.json.bak"))
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return path
 
 

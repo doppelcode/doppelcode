@@ -29,14 +29,14 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 
-from . import strhide
+from . import secretscan, strhide
 from .english import is_common_word
 from .keepset import ALWAYS_KEEP, is_reserved
 from .translate import _BUILD_EXTS, _COMMON_PARTS, COMMENT_ID_RE, STRING_ID_RE, comment_body, name_parts
 from .secretconst import TEXT_NUM_RE, num_value
 
 CODE_KINDS = ("func", "type", "var", "macro")
-WARNING_KINDS = ("sensitive_term", "secret_value", "name_part", "unknown_identifier", "real_path",
+WARNING_KINDS = ("secret", "sensitive_term", "secret_value", "name_part", "unknown_identifier", "real_path",
                  "unknown_twin_name")
 
 # An absolute path (C:\x, C:/x, \\host\share, /home/x) or a relative one with at least one separator. Trailing
@@ -377,6 +377,14 @@ class PromptTranslator:
         for body in secret_texts:
             for m in re.finditer(re.escape(body), text):
                 warn("secret_value", m.start(), m.end(), "equal to a secret text constant (K_)")
+        # b12 (A2): a credential in the request, by its format; the warning carries only the masked value (the
+        # position and length still mark it in the request)
+        for h in secretscan.scan(text, self.allow):
+            line, col = _line_col(text, h.start)
+            warns.append(Warning_("secret", h.shown, h.start, h.end - h.start, line, col,
+                                  f"{h.kind}: never send credentials to an AI" if not h.hint else
+                                  "a high-entropy value for a password, secret or token name",
+                                  "info" if h.hint else "warning"))
         # a phrase ("sample rate") says it once: not again for each of its words
         phrases = [(w.position, w.position + w.length) for w in warns if w.kind == "name_part" and " " in w.text]
         warns = [w for w in warns if not (w.kind == "name_part" and " " not in w.text and any(

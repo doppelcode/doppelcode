@@ -43,16 +43,36 @@ def _identity_terms(root: Path) -> tuple[list[str], list[str]]:
 
 def _cmd_init(args) -> int:
     from .config import state_dir_name
+    from .config import find_previous_config, restore_config, user_config
     root = Path(args.project).resolve()
     existed = (root / state_dir_name(root) / "config.json").exists()
+    previous = find_previous_config(root)
+    if args.restore:
+        if not previous:
+            raise DoppelError("no previous config found (looked for .doppel.bak/config.json, "
+                              ".doppel/config.json.bak and the copy export keeps for this project)")
+        where, data = previous
+        path = restore_config(root, data)
+        print(f"config: {path} (restored from {where}: ignore, exclusions and sensitive_terms are back)")
+        return 0
     terms, short = ([], []) if existed else _identity_terms(root)
     path = write_default_config(root, terms)
     print(f"config: {path}" + (" (already there, not changed)" if existed else ""))
+    if not existed:
+        # L5: never silent - a deleted .doppel folder takes the project's exclusions and sensitive terms with it
+        print("WARNING:   new config: exclusions and sensitive terms are back to defaults - add them again")
+        if previous:
+            print(f"           a previous config of this project was found ({previous[0]}); restore it with: "
+                  f'doppel init "{args.project}" --restore')
     if args.twin_root:
         folder = Path(args.twin_root).expanduser().resolve()
         set_config_value(root, "twin_root", str(folder))
-        print(f"twin_root: {folder} (new twins go to {folder / 'twin_<hash>'}; a twin exported before stays where "
-              "it is until 'export --out')")
+        if user_config(root).get("twin_dir"):
+            # L1: one place decides where the twin goes; twin_dir (the exact folder) would win over twin_root
+            set_config_value(root, "twin_dir", None)
+            print("twin_dir:  removed (twin_root decides where the twin goes now)")
+        print(f"twin_root: {folder} (the twin goes to {folder / 'twin_<hash>'}; the next export moves a twin "
+              "exported before to it)")
     if terms:
         print("sensitive_terms: " + ", ".join(terms) + " (your OS user name and git user.name: check reports them "
               "anywhere in the twin; edit the config to change the list)")
@@ -63,6 +83,8 @@ def _cmd_init(args) -> int:
         print('defaults:  comments are hidden in the twin ("comments": "scrub" keeps them, with your names replaced); '
               'strings are scrubbed - for projects with sensitive strings choose "strings": "hide" (the twin may then '
               'behave differently at runtime, and its tests may fail where the original passes)')
+        print('output:    text passed to printf / puts / print / logging is hidden in the twin ("hide_output_strings": '
+              'true); turn this off if your tests compare program output')
     from .config import user_config
     if not args.twin_root and not user_config(root).get("twin_root"):
         # 0.7.0b11 (A6): a tip only; the twin still goes next to the project by default
@@ -84,9 +106,23 @@ def _cmd_export(args) -> int:
         set_config_value(Path(args.project).resolve(), "build_names", args.build_names)
     proj = Project(args.project, args.out)
     rep = proj.export(force=args.force, allow_over_budget=args.allow_over_budget)
+    for folder in rep.created:
+        print(f"created:   {folder}")
     print(f"twin:      {rep.twin}")
+    if rep.moved_from:
+        print(f"moved:     from {rep.moved_from} (config); the old twin is no longer used and was not deleted - "
+              "delete it yourself (its path may show your folder names)")
     for note in proj.auto_notes:
         print(f"note:      {note}")
+    if rep.removed_from_twin:
+        print("removed from twin: " + ", ".join(rep.removed_from_twin))
+    if rep.new_in_twin:
+        shown = rep.new_in_twin[:20]
+        print("new in twin: " + ", ".join(shown) + (f" (+{len(rep.new_in_twin) - 20} more)"
+                                                    if len(rep.new_in_twin) > 20 else "")
+              + "  (check that none of them should be in \"ignore\")")
+    from .config import save_config_backup
+    save_config_backup(proj.root)              # L5: init can offer it back if .doppel is deleted
     print(f"files:     {len(rep.files)} written, {len(rep.skipped)} skipped (not copied)")
     if rep.languages:
         print("languages: " + ", ".join(f"{k} ({v})" for k, v in sorted(rep.languages.items())))
@@ -149,8 +185,10 @@ def _parse_renames(items: list[str] | None) -> dict[str, str]:
 def _cmd_import(args) -> int:
     proj = Project(args.project)
     accept = True if args.accept == [] else (args.accept or False)
+    if args.discard:
+        return _cmd_discard(proj, args)
     if args.only and not args.from_preview:
-        raise DoppelError("--only needs --from-preview DIR")
+        raise DoppelError("--only needs --from-preview DIR or --discard")
     if args.from_preview:
         if args.preview or args.to or args.dry_run or args.apply_deletes or args.rename or args.accept is not None:
             raise DoppelError("--from-preview takes only --only (the preview's --rename / --accept are used)")
@@ -215,6 +253,26 @@ def _cmd_import(args) -> int:
     if not (rep.changed or rep.new or rep.deleted or rep.refused):
         print("Nothing to import.")
     return 1 if rep.conflicts or rep.refused else 0
+
+
+def _cmd_discard(proj, args) -> int:
+    """import --discard (b12): put the twin back to the twin base; never writes to the project."""
+    if args.from_preview or args.preview or args.to or args.apply_deletes or args.rename or args.accept is not None:
+        raise DoppelError("--discard takes only --only and --dry-run")
+    rep = proj.discard_twin(only=args.only, dry_run=args.dry_run)
+    prefix = "(dry run) " if args.dry_run else ""
+    for label, items in (("restored", rep.restored), ("removed", rep.removed)):
+        for item in items:
+            print(f"{prefix}{label:16} {item}")
+    for item in rep.refused:
+        print(f"{prefix}{'REFUSED':16} {item}")
+    for item in rep.unsafe:
+        print(f"{prefix}{'IGNORED (link)':16} {item}  (symlink/junction in the twin - not followed)")
+    if not (rep.restored or rep.removed or rep.refused):
+        print("Nothing to discard: the twin is as DoppelCode wrote it.")
+    elif not args.dry_run:
+        print("The project was not changed. Run export to bring the twin up to date with it.")
+    return 1 if rep.refused else 0
 
 
 def _missing_where(rep, names) -> str:
@@ -293,6 +351,12 @@ def _cmd_check(args) -> int:
     _print_leaks(rep, args)
     for warning in rep.warnings:
         print(f"warning:     {warning}")
+    if rep.secret_hints:
+        print(f"hints:       {len(rep.secret_hints)} possible credential(s): a high-entropy value for a password, "
+              "secret or token name reaches the twin (shown masked). If it is a real one, remove it from the code or "
+              "set \"strings\": \"hide\"; if not, add it to leak_allow")
+        for hint in rep.secret_hints[:len(rep.secret_hints) if args.leaks_all else 5]:
+            print(f"  {hint}")
     if rep.hints:
         shown = len(rep.hints) if args.leaks_all else min(len(rep.hints), 5)
         print(f"hints:       {len(rep.hints)} line(s) spell a renamed name out in prose (comments / strings "
@@ -303,8 +367,7 @@ def _cmd_check(args) -> int:
     if rep.twin_path_words:
         print(f"hints:       the twin's folder path holds {', '.join(rep.twin_path_words)} (sensitive terms or "
               "parts of the project name); the agent sees this path. Use a neutral folder: \"twin_root\" in "
-              ".doppel/config.json (or 'doppel init --twin-root <folder>'), then 'doppel export --out "
-              "<folder>/twin_<hash>' once.")
+              ".doppel/config.json (or 'doppel init --twin-root <folder>'); the next export moves the twin there.")
     if rep.kept_name_words:
         words = list(rep.kept_name_words.items())
         names = ", ".join(f"{w} ({n})" for w, n in words[:10]) + (", ..." if len(words) > 10 else "")
@@ -559,11 +622,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("project")
     p.add_argument("--twin-root", help="a neutral folder for new twins (twin_<hash> inside it): the agent sees the "
                                        "twin's path. Saved in .doppel/config.json as twin_root")
+    p.add_argument("--restore", action="store_true",
+                   help="put back the config this project had before (.doppel.bak/config.json, "
+                        ".doppel/config.json.bak, or the copy export keeps)")
     p.set_defaults(func=_cmd_init)
 
     p = sub.add_parser("export", help="create or refresh the twin")
     p.add_argument("project")
-    p.add_argument("--out", help="twin folder (default: remembered, or <parent>/twin_<hash>)")
+    p.add_argument("--out", help="twin folder (default: twin_dir or twin_root from .doppel/config.json, then the "
+                                 "folder the last export used, then <parent>/twin_<hash>)")
     p.add_argument("--force", action="store_true", help="overwrite un-imported twin changes")
     p.add_argument("--data", choices=DATA_MODES,
                    help="copy: put the data files the code reads (named in strings, or in folders named in "
@@ -592,7 +659,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--from-preview", metavar="DIR",
                    help="apply a preview made with --preview DIR; refused if the twin or the original changed since")
     p.add_argument("--only", action="append", metavar="FILE",
-                   help="with --from-preview: apply only this file (path in the project; repeat for more)")
+                   help="with --from-preview: apply only this file (path in the project; repeat for more); "
+                        "with --discard: discard only this file (project or twin path)")
+    p.add_argument("--discard", action="store_true",
+                   help="reject the AI's changes: twin files go back to the copy export wrote (hash-checked); "
+                        "files it created are deleted. Never writes to the project. With --dry-run: list only")
     p.add_argument("--apply-deletes", action="store_true", help="delete originals whose twin file was deleted")
     p.add_argument("--rename", action="append", metavar="OLD=new",
                    help="give an alias the AI coined a real name (repeatable): --rename v_0048=nonce, "

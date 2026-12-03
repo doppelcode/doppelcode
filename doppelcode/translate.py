@@ -13,6 +13,8 @@ WORD_RE = re.compile(r"\w+")
 # original, so a non-digit right after them is always a boundary.
 _NAME_LIST_RE = re.compile(r"\s*[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+\s*")
 _DOTTED_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+# 0.7.0b12: a Python named %-specifier ("%(rate)d"); its key names a dict key, a keyword argument or a local
+_NAMED_SPEC_RE = re.compile(r"(?<!%)(%\()([A-Za-z_]\w*)(?=\)[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[diouxXeEfFgGcrsa])")
 COINED_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]+_\d{4,})(?!\d)")
 # Hidden comments: the twin holds "// cmt_0007" or "/* cmt_0007 */"; the vault holds the text.
 _FIELD_IDENT_RE = re.compile(r"(?<![\w$])[A-Za-z_]\w*")
@@ -107,19 +109,26 @@ def comment_placeholder(cid: str, original: str) -> str:
     newlines = original.count("\n")
     if original.startswith("<#"):                 # a PowerShell block comment (0.7.0b11)
         return f"<# {cid}" + "\n" * newlines + " #>"
+    if original.startswith("<!--"):               # a Markdown (HTML) comment (0.7.0b12)
+        return f"<!-- {cid}" + "\n" * newlines + " -->"
     if original.startswith("#"):                  # Python, Makefile, CMake, scripts: line comments only
         return f"# {cid}"
     if original[:3].lower() == "rem":             # batch (0.7.0b11): REM keeps its spelling
         return f"{original[:3]} {cid}"
     if original.startswith("::"):
         return f":: {cid}"
+    if original.startswith("dnl"):               # m4 (configure.ac, 0.7.0b12)
+        return f"dnl {cid}"
     if original.startswith("//") and not newlines:
         return f"// {cid}"
     return f"/* {cid}" + "\n" * newlines + " */"
 
 
-_BUILD_PLACEHOLDER_RE = re.compile(r"(#|::|(?<!\w)(?i:rem))[ \t]*(cmt_\d{4,})(?!\d)")
+OUTPUT_C = frozenset({"printf", "fprintf", "puts", "fputs", "perror"})
+OUTPUT_PY_LOG = frozenset({"debug", "info", "warning", "warn", "error", "critical", "exception", "log"})
+_BUILD_PLACEHOLDER_RE = re.compile(r"(#|::|(?<!\w)(?i:rem)|(?<!\w)dnl)[ \t]*(cmt_\d{4,})(?!\d)")
 _BLOCK_PLACEHOLDER_RE = re.compile(r"<#[ \t]*(cmt_\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*#>")
+_HTML_PLACEHOLDER_RE = re.compile(r"<!--[ \t]*(cmt_\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*-->")
 _PART_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 # Parts too common in code to say anything about a project.
 _COMMON_PARTS = {
@@ -275,6 +284,26 @@ class Translator:
         return tr
 
     coined = False  # reverse only: also restore generated names inside longer words and hidden comments
+    # b12 (A3): hide the string literals that are arguments of output-only calls even when strings are scrubbed or
+    # kept (hide_output_strings): they only reach the screen, so hiding them does not change what the program does
+    hide_output = False
+    output_functions: frozenset[str] = frozenset()      # the project's own log macros (output_functions)
+
+    def _output_call(self, stack: list[str], methods: list[bool], lang: str) -> bool:
+        """The innermost open call is output only: C printf / fprintf / puts / fputs / perror, Python print and the
+        logging methods (logging.info(...), logger.warning(...)), or one of output_functions. Never sprintf,
+        snprintf or anything whose result is data."""
+        if not stack or not stack[-1]:
+            return False
+        name = stack[-1]
+        method = bool(methods) and methods[-1]
+        if name in self.output_functions:
+            return True
+        if lang in ("c", "cpp"):
+            return not method and name in OUTPUT_C
+        if lang == "python":
+            return (name == "print" and not method) or (method and name in OUTPUT_PY_LOG)
+        return False
 
     def word(self, w: str) -> str:
         hit = self.words.get(w)
@@ -353,10 +382,13 @@ class Translator:
 
     def restore_build_comments(self, s: str) -> str:
         """'# cmt_0001' (build files, scripts), 'REM cmt_0001' / ':: cmt_0001' (batch) and '<# cmt_0001 #>'
-        (PowerShell blocks) back to the comments they stand for; only when the stored comment has that form."""
+        (PowerShell blocks) and '<!-- cmt_0001 -->' (Markdown, 0.7.0b12) back to the comments they stand for; only
+        when the stored comment has that form."""
         store = self.comment_store
         s = _BLOCK_PLACEHOLDER_RE.sub(
             lambda m: store[m.group(1)] if store.get(m.group(1), "").startswith("<#") else m.group(0), s)
+        s = _HTML_PLACEHOLDER_RE.sub(
+            lambda m: store[m.group(1)] if store.get(m.group(1), "").startswith("<!--") else m.group(0), s)
 
         def one(m: re.Match) -> str:
             orig = store.get(m.group(2), "")
@@ -365,18 +397,20 @@ class Translator:
             return orig if ok else m.group(0)
         return _BUILD_PLACEHOLDER_RE.sub(one, s)
 
-    def script_text(self, s: str, kind: str) -> str:
+    def script_text(self, s: str, kind: str, rest=None) -> str:
         """A script file (scriptcomments.script_kind): names translated as in text(), and with comments "hide"
-        its comments replaced by placeholders (0.7.0b11). The reverse is text() + restore_build_comments()."""
+        its comments replaced by placeholders (0.7.0b11). The reverse is text() + restore_build_comments().
+        ``rest``: how the text outside comments is translated (default text(); packaging files: path_text())."""
+        rest = rest or self.text
         if not self.hide_comments:
-            return self.text(s)
+            return rest(s)
         from .scriptcomments import comment_spans
         out, last = [], 0
         for a, b in comment_spans(s, kind):
-            out.append(self.text(s[last:a]))
+            out.append(rest(s[last:a]))
             out.append(self._hide_comment(s[a:b]))
             last = b
-        out.append(self.text(s[last:]))
+        out.append(rest(s[last:]))
         return "".join(out)
 
     def c_source(self, src: str) -> str:
@@ -423,9 +457,11 @@ class Translator:
         """``secrets``: offset of a secret literal (or table) in ``src`` -> (end offset, K_ alias)."""
         out: list[str] = []
         stack: list[str] = []          # label of each open ( or [ : callee name, "__all__", "[index"
+        methods: list[bool] = []       # b12 (A3): per open ( or [ : called as a method (x.info(...))
         prev: list[str] = ["", ""]     # last two significant token texts
         toks = lexer.tokenize(src, lang)
         pos, skip_to = 0, -1
+        fmt_keys = self._format_keys(toks) if lang == "python" and self.hide_strings and not self.coined else set()
         for idx, t in enumerate(toks):
             start, pos = pos, pos + len(t.text)
             if start < skip_to:
@@ -446,8 +482,11 @@ class Translator:
                                                         else "[index" if prev[-1] not in ("", "=", ",", "(", "[")
                                                         else "")
                 stack.append(label)
+                methods.append(t.text == "(" and prev[-2] == ".")
             elif k == PUNCT and t.text in ")]" and stack:
                 stack.pop()
+                if methods:
+                    methods.pop()
             if k == IDENT:
                 if self.protect_text_directives and t.directive in TEXT_DIRECTIVES:
                     out.append(t.text)
@@ -464,12 +503,23 @@ class Translator:
                 # code inside f"{x}" / $"{x}" / `${x}` is translated whatever the string policy
                 code = map_fields(t.text, lang, self.word, self._field_numbers if lang == "python" else None) \
                     if k == STRING and interpolated(t.text, lang) else t.text
+                if lang == "python" and k == STRING and self.hide_strings and not self.coined and "%(" in code \
+                        and next((x.text for x in toks[idx + 1:] if x.kind not in (lexer.WS, lexer.NEWLINE)), "") == "%":
+                    # 0.7.0b12: "%(rate)d" % {"rate": rate} / dict(rate=...) / locals(): the keys of the mapping
+                    # become aliases with the code, so the specifier's key does too (it was kept: KeyError, and
+                    # the real name visible). Only for a literal right before the '%' operator: a logging format
+                    # ("%(name)s" for the log record) is left as it is.
+                    code = _NAMED_SPEC_RE.sub(lambda m: m.group(1) + self.words.get(m.group(2), m.group(2)), code)
                 lit = strhide.LIT_RE.match(t.text) if k == STRING and stack else None
+                key = strhide.LIT_RE.match(t.text) if fmt_keys and k == STRING else None
                 if lit and lit.group("body") in self.words and self._by_name(stack[-1], prev[-1], lang, toks, idx):
                     out.append(self.text(t.text))          # the string names code: rename it with the code
+                elif key and key.group("body") in fmt_keys:
+                    out.append(self.text(t.text))          # a key of a "%(key)d" format: a name, as in the format
                 elif self.coined and k == STRING and self.string_store:
                     out.append(strhide.restore_literal(self.text(t.text), self.string_store, STRING_ID_RE))
-                elif (self.hide_strings and k == STRING and t.directive not in TEXT_DIRECTIVES
+                elif ((self.hide_strings or (self.hide_output and self._output_call(stack, methods, lang)))
+                      and k == STRING and t.directive not in TEXT_DIRECTIVES
                       and not strhide.is_path_literal(t.text)
                       and not strhide.is_module_specifier(prev[-1], prev[-2])
                       and not self._library_flag(t.text, stack)
@@ -502,6 +552,17 @@ class Translator:
             return False
         m = strhide.LIT_RE.match(token)
         return bool(m) and not m.group("pre").lower().count("f") and bool(self._FLAG_RE.fullmatch(m.group("body")))
+
+    @staticmethod
+    def _format_keys(toks) -> set[str]:
+        """Python: the keys of the named specifiers ("%(rate)d") of the string literals right before a '%'
+        operator (0.7.0b12). A literal "rate" in that file is then the key, not text to hide."""
+        keys: set[str] = set()
+        sig = [i for i, t in enumerate(toks) if t.kind not in (lexer.WS, lexer.NEWLINE, COMMENT)]
+        for a, b in zip(sig, sig[1:]):
+            if toks[a].kind == STRING and toks[b].text == "%" and "%(" in toks[a].text:
+                keys.update(m.group(2) for m in _NAMED_SPEC_RE.finditer(toks[a].text))
+        return keys
 
     @staticmethod
     def _by_name(label: str, before: str, lang: str, toks, idx: int) -> bool:
