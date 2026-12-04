@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from doppelcode import cli  # noqa: E402
 from doppelcode.config import set_config_value  # noqa: E402
+from doppelcode import trust  # noqa: E402
 from doppelcode.project import TWIN_MARKER, DoppelError, Project  # noqa: E402
 
 SAMPLE = ROOT / "samples" / "aes_project"
@@ -65,6 +66,7 @@ class TwinLocation(NightBase):
         self.assertEqual(first.twin.parent, self.proj.parent)
         neutral = self.tmp / "neutral" / "doppel-twins"
         self.cfg(twin_root=str(neutral))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         rep = Project(self.proj).export()
         self.assertEqual(rep.twin.parent, neutral.resolve())
         self.assertTrue((rep.twin / TWIN_MARKER).is_file())
@@ -80,12 +82,14 @@ class TwinLocation(NightBase):
         Project(self.proj).export()
         exact = self.tmp / "elsewhere" / "tw"
         self.cfg(twin_dir=str(exact))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         rep = Project(self.proj).export()
         self.assertEqual(rep.twin, exact.resolve())
 
     def test_both_set_twin_dir_wins_with_note(self):
         exact = self.tmp / "exact"
         self.cfg(twin_dir=str(exact), twin_root=str(self.tmp / "root"))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         p = Project(self.proj)
         rep = p.export()
         self.assertEqual(rep.twin, exact.resolve())
@@ -104,6 +108,7 @@ class TwinLocation(NightBase):
     def test_cli_prints_moved(self):
         first = Project(self.proj).export()
         self.cfg(twin_root=str(self.tmp / "nt"))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         code, out = self.run_cli("export", str(self.proj))
         self.assertEqual(code, 0, out)
         self.assertIn(f"moved:     from {first.twin} (config)", out)
@@ -112,6 +117,7 @@ class TwinLocation(NightBase):
     def test_cli_prints_created(self):
         neutral = self.tmp / "nt"
         self.cfg(twin_root=str(neutral))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         code, out = self.run_cli("export", str(self.proj))
         self.assertEqual(code, 0, out)
         self.assertIn(f"created:   {neutral.resolve()}", out)
@@ -128,6 +134,7 @@ class TwinLocation(NightBase):
         blocker = self.tmp / "blocker"
         blocker.write_text("a file, not a folder")
         self.cfg(twin_root=str(blocker / "sub"))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         before = sorted(p.name for p in self.proj.parent.iterdir())
         with self.assertRaises(DoppelError) as cm:
             Project(self.proj).export()
@@ -160,7 +167,8 @@ class NullTextAndInsideProject(NightBase):
                 self.cfg(**{key: value})
                 with self.assertRaises(DoppelError) as cm:
                     Project(self.proj).export()
-                self.assertIn("inside the project", str(cm.exception))
+                # b13: a relative folder is refused as such; an absolute one inside the project as before
+                self.assertRegex(str(cm.exception), "inside the project|must be an absolute folder path")
         self.assertFalse((self.proj / "twins").exists())
 
     def test_out_inside_the_project_or_around_it_is_refused(self):
@@ -203,6 +211,7 @@ class FreshTwin(NightBase):
     def test_moved_twin_is_fresh(self):
         Project(self.proj).export()
         self.cfg(twin_root=str(self.tmp / "nt"))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         rep = Project(self.proj).export()          # no "deleted ..." although the new folder is empty
         self.assertTrue(rep.files)
 

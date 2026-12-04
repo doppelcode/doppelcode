@@ -182,8 +182,14 @@ class Secrets(Base):
         (self.p / "src" / "keys.c").write_text(f'static const char *api = "{key}";\n'
                                                + 'static const char *password = "' + fake("Zq81mX44", "fake99Lw") + '";\n')
         (self.p / "build.cfg").write_text(fake("url = mysql://root:", "Fake7Pw9", "@host/db\n"))
+        # b13: export stops on credentials; with leak_allow it writes the twin, and check reports them once the
+        # allow list no longer covers them
+        with self.assertRaises(DoppelError):
+            self.export()
+        self.config(leak_allow=["sk-p****", "Fake****"])
         proj = self.export()
-        rep = proj.check(compile_check=False)
+        self.config(leak_allow=[])
+        rep = Project(self.p, self.twin).check(compile_check=False)
         leaks = "\n".join(rep.leaks)
         self.assertIn("API key sk-p****", leaks)
         self.assertNotIn(key, leaks + "\n".join(rep.secret_hints))

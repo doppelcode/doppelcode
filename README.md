@@ -2,7 +2,7 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b12 (public beta)
+**Version:** 0.7.0b13 (public beta)
 
 **Date:** 2026-12-03
 
@@ -154,6 +154,8 @@ terms match inside words too. An existing config is not changed.
 
 ### Where the twin is, and copied or moved projects
 
+**A `.doppel` folder from someone else** (a copied or cloned project) is not trusted: DoppelCode runs the tools its config names, and writes to a twin folder its config or vault names, only after you confirm them once on your computer with `doppel trust <project>` (0.7.0b13). Read what it prints before you confirm. The twin folder must be new, empty or this project's own twin.
+
 The twin goes where `--out` says, or `twin_dir` in the config, or into `twin_root` as `twin_<hash>`, or else to the
 folder the last export used, or else next to the project as `twin_<hash>` (before 0.7.0b9 the default name was
 `obf_<hash>`; an `obf_<hash>` folder from before is still used).
@@ -243,7 +245,7 @@ The project is never written. Run `export` afterwards to bring the twin up to da
 DoppelCode keeps every file's bytes: a Windows-1255 or Windows-1252 file goes into the twin in its own
 encoding (with `comments: hide` its comments do not go at all) and comes back the same, except the lines the
 AI changed. An AI agent's editor often saves such a twin file as UTF-8 (replacement characters, or the code
-page decoded). Import gives every line whose only change is that re-encoding its original bytes back, and
+page decoded). `check` finds a sensitive term with non-ASCII letters in such a file as in a UTF-8 file. Files in UTF-16 or UTF-32, or with NUL bytes, are not exported (export lists them: save them as UTF-8). Import gives every line whose only change is that re-encoding its original bytes back, and
 writes the lines the AI did change in the file's code page when it can tell which one it is (`encoding:` in
 the output). Line ends do not take part in the merge: the AI adding LF lines to a CRLF file, or your editor
 saving the file again with one style, is not a change; changed lines take the original's style.
@@ -508,7 +510,7 @@ acts as a guard ("never export dsp/") until declarations-only export (core modul
 | `build_names` | `rename` | `rename`: in Makefiles / CMake files, words made of the project's name parts (`TARGET := falcon_selftest`) get `w_` aliases, so the build produces a renamed binary, and the build's own options are renamed too (configure the twin with the twin's names). With `keep`, `check` reports them as leaks. Set it with `export --build-names keep` |
 | `sensitive_terms` | `[]` (`init`: your OS user name and git `user.name`) | words that `check` reports if still present in the twin (and `translate --to-twin` warns about): inside other words from 4 letters, as whole words under 4 |
 | `accept_file_names` | `false` | `true`: you accept that the twin keeps your file and folder names (CMake builds, `rename_files: false`); `check` then reports them in one hint line instead of failing |
-| `twin_dir` | (none) | the exact twin folder; wins over `twin_root`. 0.7.0b12: a change moves the twin with the next export |
+| `twin_dir` | (none) | the exact twin folder (an absolute path); wins over `twin_root`. 0.7.0b12: a change moves the twin with the next export. 0.7.0b13: a folder set by hand is confirmed once with `doppel trust` |
 | `twin_root` | (none) | a neutral folder for the twin (`<twin_root>/twin_<hash>`); see "Where the twin is". Set it with `init --twin-root` (which removes `twin_dir`). 0.7.0b12: a missing folder is created; a change moves the twin with the next export |
 | `hide_output_strings` | `false` (`init` writes `true`) | 0.7.0b12: string literals passed to output-only calls (C `printf`, `fprintf`, `puts`, `fputs`, `perror`; Python `print` and logging methods such as `logger.info(...)`) are hidden even with `strings: scrub` or `keep`, keeping their format skeleton: they only reach the screen, and often hold product and company names. Not `sprintf` / `snprintf` or anything whose result is data. Turn it off if your tests compare program output |
 | `output_functions` | `[]` | your own output-only calls for `hide_output_strings`, e.g. `["LOG_INFO"]` |

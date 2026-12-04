@@ -17,6 +17,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .trust import which as _which      # b13: the search path only, never the current folder
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -54,7 +56,7 @@ def _globs(patterns: list[str]) -> list[str]:
 def find_javac(configured: str | None = None) -> Tool | None:
     home = Path.home()
     cands = [configured] if configured else []
-    cands.append(shutil.which("javac"))
+    cands.append(_which("javac"))
     if os.environ.get("JAVA_HOME"):
         cands += [Path(os.environ["JAVA_HOME"]) / "bin" / "javac.exe", Path(os.environ["JAVA_HOME"]) / "bin" / "javac"]
     cands += _globs([str(home / ".jdks" / "*" / "bin" / "javac.exe"),
@@ -77,13 +79,13 @@ def find_javac(configured: str | None = None) -> Tool | None:
 def find_csc(configured: str | None = None) -> Tool | None:
     if configured:
         return Tool("csc", [configured], kind="roslyn" if "roslyn" in configured.lower() else "framework") \
-            if Path(configured).is_file() or shutil.which(configured) else None
+            if Path(configured).is_file() else None
     # 1. Visual Studio / Build Tools: Roslyn csc.exe (modern C#, targets .NET Framework).
     for path in _existing(_globs([r"C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\Roslyn\csc.exe",
                                   r"C:\Program Files (x86)\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\Roslyn\csc.exe"])):
         return Tool("csc (Visual Studio Roslyn)", [path], kind="roslyn")
     # 2. .NET SDK: dotnet + sdk/<v>/Roslyn/bincore/csc.dll with the reference pack's assemblies.
-    dotnet = _existing([shutil.which("dotnet"), r"C:\Program Files\dotnet\dotnet.exe",
+    dotnet = _existing([_which("dotnet"), r"C:\Program Files\dotnet\dotnet.exe",
                         str(Path.home() / ".dotnet" / "dotnet.exe")])
     if dotnet:
         root = Path(dotnet[0]).resolve().parent
@@ -94,7 +96,7 @@ def find_csc(configured: str | None = None) -> Tool | None:
             return Tool("csc (.NET SDK " + Path(cscs[0]).parents[2].name + ")", [dotnet[0], cscs[0]],
                         kind="dotnet", refs=refs)
     # 3. .NET Framework csc: always on Windows, but only C# 5 (no $"", =>, using var ...).
-    for path in _existing([shutil.which("csc"), r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    for path in _existing([_which("csc"), r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
                            r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"]):
         return Tool("csc (.NET Framework 4, C# 5 only)", [path], kind="framework")
     return None
@@ -103,7 +105,7 @@ def find_csc(configured: str | None = None) -> Tool | None:
 # ------------------------------------------------------------------------------------ JavaScript / TS
 def find_node(configured: str | None = None) -> Tool | None:
     cands = [configured] if configured else []
-    cands += [shutil.which("node"), r"C:\Program Files\nodejs\node.exe"]
+    cands += [_which("node"), r"C:\Program Files\nodejs\node.exe"]
     for path in _existing(cands):
         return Tool("node", [path])
     # VS Code ships Node (Electron); ELECTRON_RUN_AS_NODE makes Code.exe behave as plain node.

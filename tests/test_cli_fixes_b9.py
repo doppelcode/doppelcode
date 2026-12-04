@@ -95,6 +95,8 @@ class CopiedProjectTests(Base):
         Project(self.orig, self.twin).export()
         moved = self.tmp / "moved"
         self.orig.rename(moved)
+        from doppelcode import trust
+        trust.confirm(moved)            # b13: after a move, the twin folder is confirmed once (doppel trust)
         proj = Project(moved)
         self.assertEqual(proj.moved_from, str(self.orig))
         self.assertEqual(proj.twin, self.twin)
@@ -286,7 +288,7 @@ class InitTermsTests(Base):
         self.assertIn("Ann", out.split("note:")[1])
 
     def test_three_letter_user_name_added(self):
-        with mock.patch("getpass.getuser", return_value="ted"), mock.patch("shutil.which", return_value=None):
+        with mock.patch("getpass.getuser", return_value="ted"), mock.patch("doppelcode.cli._which", return_value=None):
             _, out, _ = run_cli(["init", str(self.orig)])
         cfg = json.loads((self.orig / ".doppel" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["sensitive_terms"], ["ted"])
@@ -294,7 +296,7 @@ class InitTermsTests(Base):
 
     def test_existing_config_not_changed(self):
         self.config(self.orig, sensitive_terms=["mine"])
-        with mock.patch("getpass.getuser", return_value="tester9"), mock.patch("shutil.which", return_value=None):
+        with mock.patch("getpass.getuser", return_value="tester9"), mock.patch("doppelcode.cli._which", return_value=None):
             _, out, _ = run_cli(["init", str(self.orig)])
         self.assertIn("not changed", out)
         cfg = json.loads((self.orig / ".doppel" / "config.json").read_text(encoding="utf-8"))

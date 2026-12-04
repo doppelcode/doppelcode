@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from . import lexer
+from .trust import which as _which      # b13: the search path only, never the current folder
 
 _FALLBACK_COMPILERS = [
     r"C:\msys64\mingw64\bin\gcc.exe",
@@ -19,9 +20,9 @@ _FALLBACK_COMPILERS = [
 
 def find_compiler(configured: str | None = None) -> str | None:
     if configured:
-        return configured if Path(configured).exists() or shutil.which(configured) else None
+        return configured if Path(configured).is_file() else None    # b13: an absolute path (trust.py)
     for name in ("gcc", "clang", "cc"):
-        found = shutil.which(name)
+        found = _which(name)
         if found:
             return found
     for cand in _FALLBACK_COMPILERS:
@@ -41,7 +42,7 @@ def find_cxx_compiler(configured: str | None, c_compiler: str | None) -> str | N
             if cand.exists():
                 return str(cand)
     for name in ("g++", "clang++", "c++"):
-        found = shutil.which(name)
+        found = _which(name)
         if found:
             return found
     return None

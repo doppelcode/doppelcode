@@ -37,6 +37,11 @@ class AliasImportTests(unittest.TestCase):
         orig, twin = self.tmp / "aes_t2", self.tmp / "aes_t2_twin"
         shutil.copytree(src, orig)
         (orig / ".cobf" / "config.json").write_text(json.dumps(HIDE))       # pilot vaults were made by cobf
+        # b13: the pilot vault was made on another computer: its twin folder is this test's
+        vf = orig / ".cobf" / "vault.json"
+        v = json.loads(vf.read_text(encoding="utf-8"))
+        v["twin"] = str(twin)
+        vf.write_text(json.dumps(v), encoding="utf-8")
         Project(orig, twin).export()
         return orig, twin
 

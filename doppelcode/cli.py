@@ -9,6 +9,8 @@ import os
 import sys
 from pathlib import Path
 
+from .trust import which as _which      # b13: the search path only, never the current folder
+
 from .config import (BUILD_NAME_MODES, COMMENT_MODES, DATA_MODES, LEGACY_STATE_DIR, STRING_MODES, set_config_value,
                      both_state_dirs, state_dir_name, write_default_config)
 from .project import DoppelError, Project, lookup
@@ -25,7 +27,7 @@ def _identity_terms(root: Path) -> tuple[list[str], list[str]]:
     found: list[str] = []
     with contextlib.suppress(Exception):
         found.append(getpass.getuser())
-    git = shutil.which("git")
+    git = _which("git")
     if git:
         with contextlib.suppress(Exception):
             r = subprocess.run([git, "config", "user.name"], cwd=root, capture_output=True, text=True, timeout=10,
@@ -71,6 +73,11 @@ def _cmd_init(args) -> int:
             # L1: one place decides where the twin goes; twin_dir (the exact folder) would win over twin_root
             set_config_value(root, "twin_dir", None)
             print("twin_dir:  removed (twin_root decides where the twin goes now)")
+        # b13: a twin folder the user named on the command line is confirmed on this computer
+        from .trust import remember_twin
+        chosen = Project(root).configured_twin()
+        if chosen is not None:
+            remember_twin(root, chosen)
         print(f"twin_root: {folder} (the twin goes to {folder / 'twin_<hash>'}; the next export moves a twin "
               "exported before to it)")
     if terms:
@@ -124,6 +131,8 @@ def _cmd_export(args) -> int:
     from .config import save_config_backup
     save_config_backup(proj.root)              # L5: init can offer it back if .doppel is deleted
     print(f"files:     {len(rep.files)} written, {len(rep.skipped)} skipped (not copied)")
+    for line in rep.not_exported:                     # b13: not UTF-8 text: left out
+        print(f"not exported: {line}")
     if rep.languages:
         print("languages: " + ", ".join(f"{k} ({v})" for k, v in sorted(rep.languages.items())))
     if rep.unresolved_modules:
@@ -460,6 +469,13 @@ def _cmd_secrets(args) -> int:
     proj = Project(args.project)
     if args.action == "suggest":
         cands = proj.secret_candidates()              # ranked: tables, algorithm constants, thresholds, rest
+        if args.json:
+            import json
+            out = [{"file": c.rel, "function": c.function, "line": c.line, "text": c.text, "rule": c.rule,
+                    "symbol": c.symbol or "", "marked": bool(m)}
+                   for c, m in sorted(cands, key=lambda cm: (cm[0].rel, cm[0].function, cm[0].line))]
+            sys.stdout.buffer.write((json.dumps(out, ensure_ascii=True) + "\n").encode("ascii"))
+            return 0
         if not cands:
             print("No candidates found.")
             return 0
@@ -533,10 +549,28 @@ def _cmd_report(args) -> int:
                   f"{r['last'] or '-':<20}  {r['via']}")
         return 0
     width = max([len(r[args.by]) for r in rows] + [len(args.by)])
-    print(f"{args.by:<{width}}  functions  bodies sent  share   bodies withheld  secrets withheld")
+    new = any(r.get("not_exported") for r in rows)
+    print(f"{args.by:<{width}}  functions  bodies sent  share   bodies withheld  secrets withheld"
+          + ("  not exported yet" if new else ""))
     for r in rows:
         print(f"{r[args.by]:<{width}}  {r['functions']:>9}  {r['sent']:>11}  {r['share']:>5.0%}   "
-              f"{r['withheld']:>15}  {r['secrets']:>16}")
+              f"{r['withheld']:>15}  {r['secrets']:>16}" + (f"  {r['not_exported']:>17}" if new else ""))
+    before = sum(r.get("withheld_sent_before", 0) for r in rows)
+    if before:
+        print(f"{before} withheld function(s) were sent by an earlier export (before they were withheld).")
+    return 0
+
+
+def _cmd_trust(args) -> int:
+    """b13: the project's .doppel folder can come from someone else; what it names is confirmed here once."""
+    from . import trust
+    done = trust.confirm(Path(args.project))
+    if not done:
+        print("Nothing to confirm: the project's config names no tools, flags or twin folder.")
+        return 0
+    print("Confirmed on this computer (used from now on; a changed value is asked about again):")
+    for line in done:
+        print(f"  {line}")
     return 0
 
 
@@ -693,6 +727,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--show-values", action="store_true", help="list: also print the real values")
     p.add_argument("--all", action="store_true", help="suggest: every candidate, grouped by file and function")
     p.add_argument("--top", type=int, default=50, help="suggest: how many ranked candidates to show (default 50)")
+    p.add_argument("--json", action="store_true", help="suggest: every candidate as JSON (file, function, line, "
+                   "text, rule, symbol, marked), for the VS Code extension")
     p.set_defaults(func=_cmd_secrets)
 
     p = sub.add_parser("withhold", help="withheld functions: list them, release some for one export, or "
@@ -702,6 +738,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("ids", nargs="*", help="release: B_ ids (see 'list'); purpose: one B_ id, then the text")
     p.add_argument("--reason", help="release: why (kept in the exposure ledger)")
     p.set_defaults(func=_cmd_withhold)
+
+    p = sub.add_parser("trust", help="confirm the tools, flags and twin folder this project's .doppel folder names, "
+                                      "once on this computer (they are used only after that)")
+    p.add_argument("project")
+    p.set_defaults(func=_cmd_trust)
 
     p = sub.add_parser("lookup", help="translate a name in either direction")
     p.add_argument("project")

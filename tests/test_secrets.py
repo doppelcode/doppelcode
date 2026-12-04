@@ -487,6 +487,11 @@ class PilotT1WithSecrets(SecretTestBase):
         orig, twin = self.tmp / "aes_t1", self.tmp / "aes_t1_twin"
         shutil.copytree(PILOT / "orig" / "aes_t1", orig)
         (orig / ".cobf" / "config.json").write_text(json.dumps(AesAcceptance.CONFIG))   # a pilot vault made by cobf
+        # b13: the pilot vault was made on another computer: its twin folder is this test's
+        vf = orig / ".cobf" / "vault.json"
+        v = json.loads(vf.read_text(encoding="utf-8"))
+        v["twin"] = str(twin)
+        vf.write_text(json.dumps(v), encoding="utf-8")
         Project(orig, twin).export()
         # Replace the twin's CBC decrypt with DeepSeek's answer (same aliases as the pilot vault).
         answer = (PILOT / "answers" / "T1_slice.txt").read_text(encoding="utf-8").strip() + "\n"

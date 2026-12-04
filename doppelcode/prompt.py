@@ -30,6 +30,7 @@ import subprocess
 from dataclasses import dataclass, field
 
 from . import secretscan, strhide
+from .trust import which as _which      # b13: the search path only, never the current folder
 from .english import is_common_word
 from .keepset import ALWAYS_KEEP, is_reserved
 from .translate import _BUILD_EXTS, _COMMON_PARTS, COMMENT_ID_RE, STRING_ID_RE, comment_body, name_parts
@@ -232,7 +233,7 @@ class PromptTranslator:
         return out
 
     def _git_user_name(self) -> str:
-        git = shutil.which("git")
+        git = _which("git")
         if not git:
             return ""
         with contextlib.suppress(Exception):

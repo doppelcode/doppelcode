@@ -16,12 +16,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .trust import which as _which      # b13: the search path only, never the current folder
+
 CRLF = b"\r\n"
 LF = b"\n"
 
 
 def git_path() -> str | None:
-    return shutil.which("git")
+    return _which("git")
 
 
 def _eol(data: bytes) -> bytes:

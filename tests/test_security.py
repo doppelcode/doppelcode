@@ -159,6 +159,8 @@ class CheckCoverageTests(unittest.TestCase):
             self.assertEqual(rep.not_checked, [])
             self.assertEqual(rep.compile_errors, [])
             (orig / ".doppel" / "config.json").write_text(json.dumps({"compile_flags": ["-std=c99"]}))
+            from doppelcode import trust
+            trust.confirm(orig)             # b13: flags from the project config are used once confirmed
             rep = Project(orig).check(compile_check=True)            # strict C99: M_PI is not defined
             self.assertEqual(len(rep.not_checked), 1)
             self.assertIn("src/tone.c", rep.not_checked[0])

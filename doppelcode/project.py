@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import pyparse, scriptcomments, secretscan
+from . import pyparse, scriptcomments, secretscan, trust
 from . import (aliascheck, analyze, commentkeep, declare, encodingfix, headers, languages, ledger, lexer, merge, pyharvest, secretconst,
                strhide, toolchains, withhold)
 from .languages import LANGUAGES, is_code
@@ -82,6 +82,65 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8", errors="surrogateescape")
 
 
+def wide_encoding(data: bytes) -> str | None:
+    """b13: why a file cannot be processed as UTF-8 text: "UTF-32", "UTF-16" (by its byte order mark) or "NUL bytes";
+    None for a file that can. Such a file decoded as UTF-8 would keep every name, comment and string."""
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "UTF-32"
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "UTF-16"
+    if b"\x00" in data:
+        return "NUL bytes"
+    return None
+
+
+# b13: code pages a file that is not UTF-8 may be saved in (Windows ANSI code pages and the common East Asian ones).
+# check reads such a file in each of them to find sensitive terms with non-ASCII letters (decoded as UTF-8 those
+# letters are not letters). No ISO-8859-1: its 0x85 is a line break, so its line numbers could differ.
+LEGACY_CODE_PAGES = ("cp1250", "cp1251", "cp1252", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257", "cp1258",
+                     "cp874", "cp932", "gbk", "big5", "cp949")
+
+
+def legacy_term_lines(data: bytes, terms: list[str], has_term) -> dict[int, set[str]]:
+    """b13: {line number: sensitive terms} for the non-ASCII terms in a file that is not UTF-8, read in each
+    legacy code page the term can be written in. Empty for a UTF-8 file or when every term is ASCII."""
+    wide = [t for t in terms if not t.isascii()]
+    if not wide:
+        return {}
+    try:
+        data.decode("utf-8")
+        return {}
+    except UnicodeDecodeError:
+        pass
+    out: dict[int, set[str]] = {}
+    for cp in LEGACY_CODE_PAGES:
+        here = []
+        for t in wide:
+            try:
+                t.encode(cp)
+                here.append(t)
+            except UnicodeEncodeError:
+                continue
+        if not here:
+            continue
+        for lineno, line in enumerate(data.decode(cp, errors="replace").splitlines(), 1):
+            low = line.lower()
+            for t in here:
+                if has_term(t, low):
+                    out.setdefault(lineno, set()).add(t)
+    return out
+
+
+def safe_rel(rel: object) -> bool:
+    """b13: a path the vault holds for a file below the project or the twin: relative, no "..", no drive."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return False
+    norm = rel.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm) or norm.startswith("//"):
+        return False
+    return all(part not in ("..",) for part in norm.split("/"))
+
+
 def encode(text: str) -> bytes:
     return text.encode("utf-8", errors="surrogateescape")
 
@@ -97,6 +156,7 @@ class SourceFile:
 @dataclass
 class ExportReport:
     twin: Path
+    not_exported: list[str] = field(default_factory=list)          # b13: files left out ("src/x.c: UTF-16 ...")
     files: list[tuple[str, str]] = field(default_factory=list)   # (orig_rel, twin_rel)
     skipped: list[str] = field(default_factory=list)
     renamed: int = 0
@@ -162,7 +222,7 @@ PREVIEW_MANIFEST = ".doppel-preview.json"
 
 # Leak kinds, most serious first: secret values and absolute paths are always listed first and are never
 # suppressed by "leak_allow".
-LEAK_KINDS = ("secret pattern", "secret value", "absolute path", "user name", "sensitive term", "author line", "renamed name",
+LEAK_KINDS = ("not UTF-8 text", "secret pattern", "secret value", "absolute path", "user name", "sensitive term", "author line", "renamed name",
               "name part", "file name")
 
 # A line that names a person or a company as the code's author or owner, which comments: scrub keeps (0.7.0b9):
@@ -269,6 +329,8 @@ class Project:
         # the copy must not export into, or import from, the other project's twin).
         self.moved_from: str | None = None
         self.copy_of: str | None = None
+        self._validate_vault()
+        self.not_exported: list[str] = []
         recorded = self.vault.data.get("project")
         if self.vault.exists and recorded and not same_path(recorded, self.root):
             if any((Path(recorded) / d / "vault.json").is_file() for d in (STATE_DIR, LEGACY_STATE_DIR)):
@@ -277,6 +339,61 @@ class Project:
                 self.moved_from = recorded
         self.auto_notes: list[str] = []          # defaults chosen from the project (printed by export)
         self._auto_done = False
+
+    def _validate_vault(self) -> None:
+        """b13: the vault can come with a copied project: its twin folder must be an absolute path, and every file
+        path in it must stay below the project or the twin."""
+        d = self.vault.data
+        bad: list[str] = []
+        twin = d.get("twin")
+        if twin is not None and (not isinstance(twin, str) or not Path(twin).is_absolute()
+                                 or twin.startswith(("\\\\", "//"))):
+            bad.append("its twin folder is not an absolute local path")
+        for rel, b in (d.get("baseline") or {}).items():
+            if not safe_rel(rel) or not isinstance(b, dict) or not safe_rel(b.get("twin")):
+                bad.append(f"a file path leaves the project or the twin ({rel!r})")
+                break
+        for key in ("twin_only", "data_twin", "notes_twin", "data_dirs_twin"):
+            v = d.get(key) or []
+            items = list(v.keys()) if isinstance(v, dict) else list(v)
+            if any(not safe_rel(x) for x in items):
+                bad.append(f"a path in {key} leaves the twin")
+        if bad:
+            raise DoppelError(f"the vault {self.vault.path} is not valid: {'; '.join(bad)}. DoppelCode does not use "
+                              "it. If this .doppel folder came with the project from someone else, delete the "
+                              "vault (keep config.json) and export again")
+
+    def remembered_twin(self) -> Path | None:
+        """The twin folder the vault records (the last export's), or None."""
+        t = self.vault.data.get("twin")
+        return Path(t).resolve() if t and not self.copy_of else None
+
+    def _inside(self, base: Path, rel: str) -> Path:
+        """b13: base / rel, refused when it is not below base."""
+        b = base.resolve()
+        dest = (b / rel).resolve()
+        if dest == b or b not in dest.parents:
+            raise DoppelError(f"refusing to write {rel}: outside {base}")
+        return dest
+
+    def _require_own_twin(self, twin: Path, what: str) -> None:
+        """b13: discard and import touch only this project's own twin (its marker)."""
+        # this project's marker, or a folder an export on this computer wrote (the marker is in the twin, where the
+        # agent can change it)
+        if twin.is_dir() and _has_files(twin) and not self._own_twin_marker(twin) and                 not trust.twin_confirmed(self.root, twin):
+            raise DoppelError(f"{twin} is not this project's twin (no DoppelCode marker for this project): nothing "
+                              f"was {what}. If it is, confirm it once: doppel trust \"{self.root}\"")
+
+    def _marked_and_confirmed(self, twin: Path) -> bool:
+        """A folder with a DoppelCode twin marker (also one from before markers held the project id) that the
+        user confirmed on this computer (doppel trust)."""
+        marker = twin / TWIN_MARKER
+        try:
+            ok = marker.is_file() and not marker.is_symlink() and \
+                json.loads(marker.read_text(encoding="utf-8")).get("doppelcode") == "twin"
+        except (OSError, ValueError, AttributeError):
+            ok = False
+        return ok and trust.twin_confirmed(self.root, twin)
 
     # -- locations -------------------------------------------------------
     @property
@@ -297,14 +414,18 @@ class Project:
         """The twin folder the config asks for, or None. ``twin_dir`` is the exact twin folder; ``twin_root`` is a
         parent folder that gets ``twin_<hash>`` inside it. With both, ``twin_dir`` wins (export notes it)."""
         remembered = self.vault.data.get("twin")
+        for key in ("twin_dir", "twin_root"):
+            v = self.cfg.get(key)
+            if v and (not Path(os.path.expanduser(str(v))).is_absolute() or str(v).startswith(("\\\\", "//"))):
+                raise DoppelError(f'"{key}": {v} in .doppel/config.json must be an absolute folder path on this '
+                                  "computer (~ for the home folder is fine)")
         if self.cfg["twin_dir"]:
-            p = Path(os.path.expanduser(str(self.cfg["twin_dir"])))
-            p = (p if p.is_absolute() else self.root / p).resolve()
+            p = Path(os.path.expanduser(str(self.cfg["twin_dir"]))).resolve()
             if not (self.copy_of and same_path(p, remembered)):   # a copied config would share the other twin
                 return p
         if self.cfg.get("twin_root"):                  # 0.7.0b11 (A6): a neutral folder for new twins
             base = Path(os.path.expanduser(str(self.cfg["twin_root"])))
-            return ((base if base.is_absolute() else self.root / base) / f"twin_{self._tag()}").resolve()
+            return (base / f"twin_{self._tag()}").resolve()
         return None
 
     def export_target(self) -> Path:
@@ -445,9 +566,57 @@ class Project:
             return VERBATIM_MODE
         return None
 
+    def _scan_outputs(self, tr: "Translator", outputs: dict, data_plan: list | None = None) -> None:
+        """b13: before export writes the twin: credentials (by their format, as check finds them) in the files and
+        the data files the twin would get, and a hidden function's body reaching the twin through another file,
+        stop the export."""
+        allow = {w.lower() for w in self.cfg.get("leak_allow") or []}      # as check reads leak_allow
+        found: list[str] = []
+        shown: list[str] = []
+        texts = [(f.rel, data) for f, data in outputs.values() if not f.excluded]
+        for rel, _twin_rel, _resource in data_plan or []:
+            with __import__("contextlib").suppress(OSError):
+                data = (self.root / rel).read_bytes()
+                if b"\0" not in data[:8192]:              # a binary data file has no credential text to scan
+                    texts.append((rel, data))
+        for rel, data in texts:
+            text = decode(data)
+            for h in secretscan.scan(text, allow):
+                if not h.hint and h.label().lower() not in allow and h.shown.lower() not in allow:
+                    found.append(f"{rel}:{text.count(chr(10), 0, h.start) + 1}: {h.label()}")
+                    shown.append(h.shown)
+        if found:
+            allow_line = json.dumps(list(dict.fromkeys(list(self.cfg.get("leak_allow") or []) + shown)))
+            raise DoppelError("export stopped: the twin would get credentials (values shown masked):\n  "
+                              + "\n  ".join(found[:20]) + (f"\n  ... {len(found) - 20} more" if len(found) > 20 else "")
+                              + '\nRemove them, add the files to "ignore", or, when they are examples or test values '
+                              'and not secret, accept them in .doppel/config.json:\n  "leak_allow": ' + allow_line)
+        # a hidden body: 3 or more of its lines, one after the other, in a file the twin gets
+        norm = lambda t: [ln for ln in (" ".join(x.split()) for x in t.splitlines()) if len(ln) >= 8
+                          and not ln.startswith(("//", "/*", "*", "#"))]
+        bodies = self.vault.data.get("withheld", {})
+        ids = set()
+        for _, data in outputs.values():
+            ids |= withhold.stub_ids(decode(data))
+        for bid in sorted(ids):
+            body = (bodies.get(bid) or {}).get("body", "")
+            twin_body = re.sub(r"[A-Za-z_]\w*", lambda m: tr.word(m.group(0)), body)
+            lines = norm(twin_body)
+            if len(lines) < 3:
+                continue
+            windows = {"\n".join(lines[i:i + 3]) for i in range(len(lines) - 2)}
+            for twin_rel, (f, data) in outputs.items():
+                out = norm(decode(data))
+                if any("\n".join(out[i:i + 3]) in windows for i in range(len(out) - 2)):
+                    key = f"{bodies[bid].get('file', '')}::{bodies[bid].get('symbol', '')}"
+                    raise DoppelError(f"export stopped: the body of the hidden function {key} ({bid}) would be in "
+                                      f"the twin, in {f.rel} (a copy of it). Hide that function too, or remove the "
+                                      "copy")
+
     def scan(self) -> tuple[list[SourceFile], list[str]]:
         files: list[SourceFile] = []
         skipped: list[str] = []
+        self.not_exported = []
         twin = self.twin
         # a DoppelCode twin inside the project (an older --out into it, or a hand-edited twin_dir) is never project
         # code: every folder that holds a twin marker is left out
@@ -467,7 +636,12 @@ class Project:
             mode = self._mode_for(rel)
             if mode is None and "." not in path.name and data.startswith(b"#!"):
                 mode = TEXT_MODE                 # a script without an extension (curl scripts/cd2nroff)
-            if mode is None:
+            wide = wide_encoding(data) if mode is not None and mode != VERBATIM_MODE else None
+            if wide:
+                # b13: decoded as UTF-8 its names, comments and strings would all stay: left out, and said so
+                self.not_exported.append(f"{rel}: {wide} - not exported (save it as UTF-8 to export it)")
+                skipped.append(rel)
+            elif mode is None:
                 skipped.append(rel)
             else:
                 files.append(SourceFile(rel, mode, data))
@@ -590,6 +764,7 @@ class Project:
             else:
                 decls.append(declare.scan(text, toks, lang))
 
+        trust.require_tools(self.root, self.cfg)       # b13: tools the project config names, confirmed here
         compiler = headers.find_compiler(cfg["compiler"])
         inc_dirs = [Path(d) for d in cfg["include_dirs"]]
         if compiler:
@@ -1028,6 +1203,7 @@ class Project:
         refused); a file it created is deleted. ``only``: project paths or twin paths (default: every change).
         Writes only inside the twin, never to the project; links and junctions in the twin are not followed."""
         baseline = self.vault.baseline
+        self._require_own_twin(self.twin, "discarded")
         by_twin = {b["twin"]: o for o, b in baseline.items()}
         current = self._twin_files()
         twin = self.twin
@@ -1188,6 +1364,20 @@ class Project:
                                       "'export --force' to discard them):\n  " + "\n  ".join(pending))
         self.auto_notes += [n for n in self.cfg.get("config_notes", []) if n not in self.auto_notes]
         self._check_twin_place(twin)
+        # b13: a twin folder named by the project's config or vault (not by the user on the command line, not
+        # DoppelCode's default next to the project) is written only when it is this project's own twin or the user
+        # confirmed it on this computer; a folder that holds files must be this project's twin in any case
+        # the vault's folder counts only when it is the target (a copied project goes to its own default folder)
+        from_project = self._twin_override is None and (self.configured_twin() is not None or (
+            bool(remembered) and not self.copy_of and same_path(remembered, twin)))
+        own = self._own_twin_marker(twin)
+        if from_project and not (own or trust.twin_confirmed(self.root, twin) or force):
+            raise DoppelError(f"the project's .doppel folder names the twin folder {twin}, which was not confirmed "
+                              "on this computer. Check that it is where you want the twin, then confirm it once:\n"
+                              f'  doppel trust "{self.root}"')
+        if twin.is_dir() and _has_files(twin) and not (own or self._marked_and_confirmed(twin) or force):
+            raise DoppelError(f"the twin folder {twin} is not empty and was not created by DoppelCode for this "
+                              "project. Choose an empty or new folder (or use --force to write into it anyway).")
         report_created = self._ensure_twin_parent(twin)
         self._twin_override = twin            # every helper below works on the target
         twin_fresh = not _has_files(twin) or not same_path(remembered, twin)
@@ -1198,13 +1388,8 @@ class Project:
             raise DoppelError("unresolved AI changes from the last import - merge them into the original and "
                             "delete these files first (export would drop the AI change from the twin):\n  "
                             + "\n  ".join(unresolved))
-        own_old_twin = False
-        if twin.is_dir() and any(twin.iterdir()) and not same_path(remembered, twin):
-            # a twin of this project the vault does not know (the .doppel folder was deleted and made again, L4/L5)
-            own_old_twin = self._own_twin_marker(twin)
-            if not (force or own_old_twin):
-                raise DoppelError(f"the twin folder {twin} is not empty and was not created by DoppelCode for this "
-                                  "project. Choose an empty or new folder (or use --force to write into it anyway).")
+        # a twin of this project the vault does not know (the .doppel folder was deleted and made again, L4/L5)
+        own_old_twin = twin.is_dir() and any(twin.iterdir()) and not same_path(remembered, twin) and own
         report = ExportReport(twin=twin, skipped=skipped, created=report_created,
                               moved_from=str(Path(remembered)) if moved else "")
         events, over = self._exposure_events(files, twin_fresh)
@@ -1221,6 +1406,12 @@ class Project:
                 raise DoppelError(f"two files map to the same twin path {twin_rel}: "
                                 f"{outputs[twin_rel][0].rel}, {f.rel}")
             outputs[twin_rel] = (f, data)
+
+        # b13: credentials in the files the twin would get, and a hidden function's body anywhere in them, stop the
+        # export before anything is written
+        data_plan = self._data_plan(tr, skipped)
+        self._scan_outputs(tr, outputs, data_plan)
+        report.not_exported = list(self.not_exported)
 
         # L11: files new to the twin since the last export (the first export of a project lists none)
         previous = {b["twin"] for b in self.vault.baseline.values()}
@@ -1266,7 +1457,7 @@ class Project:
                 twin_idents.update(t.text for t in lexer.tokenize(decode(data), f.mode)
                                    if t.kind == lexer.IDENT)
             report.files.append((f.rel, twin_rel))
-        self._copy_data(tr, skipped, report)
+        self._copy_data(tr, data_plan, report)
         plan = tr.secret_plan
         twin_only: dict[str, str] = {}
         # The dummy files list only aliases the twin's code uses: secrets used only inside withheld bodies would
@@ -1321,6 +1512,7 @@ class Project:
                           encoding="utf-8")
         # the notes and the marker are DoppelCode's: import never reads them as the AI's edits
         self.vault.data["notes_twin"] = report.agent_notes + [TWIN_MARKER]
+        trust.remember_twin(self.root, twin)          # b13: a folder an export wrote is this user's twin
         _remove_empty_dirs(twin, self._inside_twin)
         if self.base_dir.exists():
             shutil.rmtree(self.base_dir)
@@ -1521,17 +1713,27 @@ class Project:
             return rows
         group = ledger.folder_of if by == "folder" else (lambda rel: rel)
         rows: dict[str, dict] = {}
+
+        def row(g: str) -> dict:
+            return rows.setdefault(g, {by: g, "functions": 0, "sent": 0, "secrets": 0, "withheld": 0,
+                                       "not_exported": 0, "withheld_sent_before": 0})
+
+        # b13 (C17): each function is counted once, so functions = sent + withheld + not exported: withheld when the
+        # config withholds it now (also when an earlier export sent it: "withheld_sent_before"), else sent when a
+        # body went to a twin, else not exported yet (new since the last export)
         for key in funcs:
-            r = rows.setdefault(group(key[0]), {by: group(key[0]), "functions": 0, "sent": 0, "secrets": 0,
-                                                "withheld": 0})
+            r = row(group(key[0]))
             r["functions"] += 1
-            r["sent"] += bool(sent.get(key))
-            r["withheld"] += key in held
+            if key in held:
+                r["withheld"] += 1
+                r["withheld_sent_before"] += bool(sent.get(key))
+            elif sent.get(key):
+                r["sent"] += 1
+            else:
+                r["not_exported"] += 1
         for rel in secret_files:
             if rel:
-                r = rows.setdefault(group(rel), {by: group(rel), "functions": 0, "sent": 0, "secrets": 0,
-                                                 "withheld": 0})
-                r["secrets"] += 1
+                row(group(rel))["secrets"] += 1
         for r in rows.values():
             r["share"] = r["sent"] / r["functions"] if r["functions"] else 0.0
         return [rows[k] for k in sorted(rows)]
@@ -1544,28 +1746,40 @@ class Project:
         name = tr.words.get(stem, stem) + (dot + ext if dot else "")
         return "/".join([tr.words.get(d, d) for d in parts[:-1]] + [name])
 
-    def _copy_data(self, tr: Translator, skipped: list[str], report: ExportReport) -> None:
-        """data_files = "copy": data files in folders the code names (or named themselves) go into
-        the twin under their aliases; folders the code names are created even when empty."""
+    def _data_plan(self, tr: Translator, skipped: list[str]) -> list[tuple[str, str, bool]]:
+        """data_files = "copy": the data files that go into the twin, as (original path, twin path, package
+        resource). b13: a file left out because it is not UTF-8 text is never copied as data."""
+        plan: list[tuple[str, str, bool]] = []
+        if self.cfg["data_files"] != "copy":
+            return plan
+        not_text = {n.split(": ", 1)[0] for n in self.not_exported}
+        for rel in skipped:
+            if rel in not_text or rel.endswith((".doppel-merge", ".doppel-incoming", ".cobf-merge",
+                                                ".cobf-incoming")):
+                continue
+            parts = rel.split("/")
+            stem = parts[-1].rsplit(".", 1)[0]
+            # a package resource (librosa/core/intervals.msgpack, read with importlib.resources): it
+            # sits in a Python package and goes where the package goes in the twin
+            resource = len(parts) > 1 and (self.root / rel).parent.joinpath("__init__.py").is_file()
+            # every folder on the way must be one the code names (relative to the project root),
+            # so a same-named folder somewhere else in the project is never copied
+            if not resource and (not all(d in self.data_dirs for d in parts[:-1]) or (
+                    len(parts) == 1 and stem not in self.data_stems)):
+                continue
+            plan.append((rel, tr.path(rel) if resource else self._data_twin_rel(tr, rel), resource))
+        return plan
+
+    def _copy_data(self, tr: Translator, plan: list[tuple[str, str, bool]], report: ExportReport) -> None:
+        """data_files = "copy": the data files of ``_data_plan`` go into the twin under their aliases; folders the
+        code names are created even when empty."""
         twin = self.twin
         old = set(self.vault.data.get("data_twin", []))
         new_files: list[str] = []
         dirs_twin: set[str] = set()
         if self.cfg["data_files"] == "copy":
-            for rel in skipped:
-                if rel.endswith((".doppel-merge", ".doppel-incoming", ".cobf-merge", ".cobf-incoming")):
-                    continue
+            for rel, twin_rel, resource in plan:
                 parts = rel.split("/")
-                stem = parts[-1].rsplit(".", 1)[0]
-                # a package resource (librosa/core/intervals.msgpack, read with importlib.resources): it
-                # sits in a Python package and goes where the package goes in the twin
-                resource = len(parts) > 1 and (self.root / rel).parent.joinpath("__init__.py").is_file()
-                # every folder on the way must be one the code names (relative to the project root),
-                # so a same-named folder somewhere else in the project is never copied
-                if not resource and (not all(d in self.data_dirs for d in parts[:-1]) or (
-                        len(parts) == 1 and stem not in self.data_stems)):
-                    continue
-                twin_rel = tr.path(rel) if resource else self._data_twin_rel(tr, rel)
                 src, dest = self.root / rel, twin / twin_rel
                 self._check_twin_dest(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1602,7 +1816,7 @@ class Project:
         return p.read_bytes() if p.is_file() else None
 
     def _write_base(self, orig_rel: str, data: bytes) -> None:
-        p = self.base_dir / orig_rel
+        p = self._inside(self.base_dir, orig_rel)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
 
@@ -1659,7 +1873,7 @@ class Project:
         raise DoppelError(msg + " Keep AI agents out of the project folder (they work in the twin).")
 
     def _write_twin_base(self, twin_rel: str, data: bytes) -> None:
-        p = self.twin_base_dir / twin_rel
+        p = self._inside(self.twin_base_dir, twin_rel)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
 
@@ -1882,6 +2096,7 @@ class Project:
         twin = self.twin
         if not twin.is_dir():
             raise DoppelError(f"twin folder not found: {twin}")
+        self._require_own_twin(twin, "imported")
         self._verify_snapshots()
         if preview is not None:
             if to is not None or dry_run or apply_deletes:
@@ -2190,7 +2405,18 @@ class Project:
             if rel in excluded_twin:
                 continue
             mode = self.vault.baseline.get(orig_of.get(rel, ""), {}).get("mode")
-            text = decode(path.read_bytes())
+            raw = path.read_bytes()
+            # b13: a file of the twin that is not UTF-8 text (UTF-16 / UTF-32, NUL bytes) was not processed: its
+            # names, comments and strings would all be there (also a file copied into the twin by hand)
+            as_mode = mode or self._mode_for(orig_of.get(rel, rel))
+            kind = wide_encoding(raw) if as_mode and as_mode != VERBATIM_MODE else None
+            if kind:
+                fix = f"save {orig_of[rel]} as UTF-8 and export again" if rel in orig_of else "save it as UTF-8"
+                items_of.setdefault((rel, 0), set()).add(
+                    ("not UTF-8 text", f"{kind} file in the twin - its text was not processed ({fix})"))
+                continue
+            text = decode(raw)
+            legacy = legacy_term_lines(raw, terms, has_term)            # b13: a file in an 8-bit code page
             # one tokenizer pass for the leak parts and the hint parts (0.7.0b10, A9: two passes cost curl ~16 s)
             src_parts: dict[int, set[tuple[str, str]]] = {}
             if mode and is_code(mode) and (text_parts or hint_parts):
@@ -2216,6 +2442,7 @@ class Project:
                          | ({("name part", f"name part '{p}' in {w}") for w in words
                              for p in word_parts(w) & text_parts} if build else set())
                          | {("sensitive term", t) for t in terms if has_term(t, low)}
+                         | {("sensitive term", t) for t in legacy.get(lineno, ())}
                          | ({("user name", "user name")} if user_re and user_re.search(line) else set())
                          | {("absolute path", "absolute path " + line[a:b][:60]) for a, b in abs_path_spans(line)}
                          | src_parts.get(lineno, set()))
