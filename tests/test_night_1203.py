@@ -126,6 +126,7 @@ class TwinLocation(NightBase):
     def test_created_owner_only(self):
         neutral = self.tmp / "nt"
         self.cfg(twin_root=str(neutral))
+        trust.confirm(self.proj)                  # b13: set by hand, confirmed as a user would (doppel trust)
         rep = Project(self.proj).export()
         self.assertEqual(neutral.stat().st_mode & 0o777, 0o700)
         self.assertEqual(rep.twin.stat().st_mode & 0o777, 0o700)
