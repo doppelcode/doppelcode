@@ -55,7 +55,10 @@ when `doppel` is not found.
 2. Let the agent work in the twin as usual.
 3. `doppel import path/to/project` merges the agent's changes into your original, with your names.
 4. `doppel check path/to/project` verifies the round trip, scans the twin for leaks and compiles both
-   versions (C / C++ machine code is compared; Python syntax trees are compared).
+   versions (C / C++ machine code is compared; Python syntax trees are compared). It exits with 0 when the twin is
+   clean and with 1 when it finds a leak, listing each one with the fix. On `samples/aes_project` the first check
+   exits with 1 on purpose: its strings say "Falcon" (see [Example](#example-samplesaes_project) for the output
+   and the fix). Lines starting with `hints:` are advice and never change the exit code.
 5. `doppel report path/to/project` shows which function bodies were made available to an AI, and when.
 
 ## Protection Levels
@@ -347,7 +350,8 @@ leaks:       3 line(s) - full list in ...\aes_project\.doppel\leaks.txt
   Words that may stay (a public product name): add to .doppel/config.json:
     "leak_allow": ["falcon"]
 hints:       name parts that are common or technical words, not counted as leaks: decrypt (2), encrypt (2), link (1)
-compile:     2 C/C++ file(s), 0 twin-only error(s)
+hints:       the twin's folder path holds aes (sensitive terms or parts of the project name); the agent sees this path. ...
+compile:     2 C/C++ file(s), 0 twin-only error(s)  [<the compiler used>]
 ```
 
 `check` exits with 1: the twin's strings still say `"Falcon telemetry frame #42: altitude=1200m"` and
@@ -358,11 +362,13 @@ doppel export aes_project --strings hide
 doppel check  aes_project
 round trip:  OK
 leaks:       none
-compile:     2 C/C++ file(s), 0 twin-only error(s)
+hints:       the twin's folder path holds aes ...
+compile:     2 C/C++ file(s), 0 twin-only error(s)  [<the compiler used>]
 ```
 
-`check` exits with 0. The other way: list the words that may stay visible in `leak_allow`
-(`"leak_allow": ["falcon"]`); the strings then stay as they are. Words such as `encrypt` or `link` are common
+`check` exits with 0. The hint about the folder path stays because `aes_twin` contains part of the project name;
+it goes away with a neutral twin folder (`doppel init aes_project --twin-root <folder>`). The other way: list the
+words that may stay visible in `leak_allow` (`"leak_allow": ["falcon"]`); the strings then stay as they are. Words such as `encrypt` or `link` are common
 technical words: `check` lists them as hints, not as leaks.
 
 ## Secret constants
