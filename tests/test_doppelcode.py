@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from doppelcode import analyze, lexer  # noqa: E402
+from doppelcode.merge import git_path  # noqa: E402
 from doppelcode.project import DoppelError, Project  # noqa: E402
 
 SAMPLE = ROOT / "samples" / "aes_project"
@@ -254,6 +255,7 @@ class ProjectTests(unittest.TestCase):
                          before["InputFiles/falcon_capture_01.dat"])
         self.assertFalse((self.orig / "OutputFiles" / "result.dat").exists())
 
+    @unittest.skipUnless(git_path(), "the three-way merge needs git (git merge-file)")
     def test_conflict_and_pending_guard(self):
         self.export()
         hdr = Project(self.orig).vault.words["falcon_aes"]
@@ -273,6 +275,7 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("/* ai edit */", merged)
         self.assertIn("/* user edit */", merged)
 
+    @unittest.skipUnless(git_path(), "the three-way merge needs git (git merge-file)")
     def test_ai_change_is_merged_with_user_edits(self):
         proj = self.export()
         w = proj.vault.words

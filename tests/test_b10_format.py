@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from doppelcode import strhide  # noqa: E402
+from doppelcode import headers, strhide  # noqa: E402
 from doppelcode.project import Project  # noqa: E402
 
 STR_ID = re.compile(r"str_\d{4,}")
@@ -98,6 +98,7 @@ class FormatSpecifierExportTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @unittest.skipUnless(headers.find_compiler(None), "the names of the system headers (PRIu64) come from a C compiler")
     def test_export_and_import_keep_the_specifiers(self):
         orig = self.tmp / "p"
         (orig / "src").mkdir(parents=True)

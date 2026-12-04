@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from doppelcode import cli  # noqa: E402
+from doppelcode.merge import git_path  # noqa: E402
 from doppelcode.project import PREVIEW_MANIFEST, DoppelError, Project  # noqa: E402
 
 SAMPLE = ROOT / "samples" / "aes_project"
@@ -68,6 +69,7 @@ class PreviewTests(unittest.TestCase):
         Project(self.orig).import_changes()
         self.assertEqual(self.orig_aes.read_bytes(), (self.prev / "src" / "falcon_aes.c").read_bytes())
 
+    @unittest.skipUnless(git_path(), "the three-way merge needs git (git merge-file)")
     def test_preview_shows_merge_with_user_edits_and_conflicts(self):
         text = self.orig_aes.read_text(encoding="utf-8")
         self.orig_aes.write_text(text.replace("static int g_tables_ready = 0;",

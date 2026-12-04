@@ -118,6 +118,7 @@ class SampleTwinTests(unittest.TestCase):
             self.assertIn(name, words, f"{lang}: library name {name} must stay")
 
     # -- C++ ------------------------------------------------------------------------------------------
+    @unittest.skipUnless(GPP, "the C++ library names (vector) come from a C++ compiler's headers")
     def test_cpp_names_hidden_library_kept(self):
         _, twin, _ = self.twin_of("cpp_project")
         self.assert_hidden_and_kept(twin, "cpp", ["FalconRadio", "FalconRelay", "sendFrame", "falcon", "checksum",
