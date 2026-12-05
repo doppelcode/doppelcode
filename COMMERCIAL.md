@@ -27,11 +27,7 @@ service), needs a commercial license.
 
 ## 2. Price
 
-| Plan | Price |
-|---|---|
-| Per developer, per year | $39 |
-| Early-adopter price (the first 20 companies; locked for the first year) | $19 per developer, per year |
-| Team pack (up to 10 developers, per year) | $299 |
+DoppelCode Pro is $79 per user per year and includes commercial use and all Pro features. Launch price: $39 per user per year for licenses bought before 31 March 2027, and the launch price stays when you renew. Team packs: 5 seats for $299 per year, 10 seats for $549 per year (launch: $159 and $299). Every Pro feature can be tried free for 14 days, no card needed, and the trial is also the allowed evaluation at work. For a longer evaluation, e-mail us for an evaluation extension key. DoppelCode never contacts a server.
 
 Prices are in US dollars. Personal, education, research and other noncommercial use stays free.
 

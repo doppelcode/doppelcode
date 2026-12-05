@@ -649,3 +649,5 @@ python -m unittest discover -s tests
 ## License
 
 DoppelCode is free for personal use, education, research and other noncommercial purposes under the [PolyForm Noncommercial License 1.0.0](LICENSE). Any commercial use, including use by or for a company, requires a paid commercial license: see [COMMERCIAL.md](COMMERCIAL.md).
+
+DoppelCode Pro: $79 per user per year, $39 launch price until 31 March 2027. 14-day free trial, no card. See COMMERCIAL.md.
