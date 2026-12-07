@@ -1,4 +1,4 @@
-"""Exposure ledger, report and budgets (spec Secret_Constants_and_Exposure_Ledger_Spec_v1.0, Part B)."""
+"""Exposure ledger, report and budgets."""
 
 from __future__ import annotations
 

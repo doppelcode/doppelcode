@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 
 # Python triple quotes are one quote: in '"""text {"a", "b"}"""' the body must not start with '""'
-# (librosa: a docstring became "str_1015 {"xlim_changed", ...}", a syntax error)
+# (an audio library: a docstring became "str_1015 {"xlim_changed", ...}", a syntax error)
 LIT_RE = re.compile(r'(?P<pre>(?:u8|[LuUfFrRbB]{1,2}|\$+@?|@\$*)?)(?P<q>"""|\'\'\'|["\'`])(?P<body>.*)(?P=q)\Z',
                     re.S)
 _LEGACY_LIT_RE = re.compile(r'(?P<pre>(?:u8|[LuUfFrRbB]{1,2}|\$+@?|@\$*)?)(?P<q>["\'`])(?P<body>.*)(?P=q)\Z', re.S)
@@ -32,7 +32,7 @@ SPEC_RE = re.compile(_ESC + r"|%%|%(?:\d+\$|\([^()\n]*\))?" + _FLAGS + _CONV
                      r"|\{[^{}\n]*\}", re.S)
 # what 0.7.0b9 and older kept: placeholders in twins exported by them must still read as untouched
 _LEGACY_SPEC_RE = re.compile(_ESC + r"|%%|%" + _FLAGS + _CONV + r"|\{\{|\}\}|\{[^{}\n]*\}", re.S)
-_WORD_RE = re.compile(r"[^\W\d_]{2,}")     # "F1", "Hz", "dB" are words too (pilot round 4)
+_WORD_RE = re.compile(r"[^\W\d_]{2,}")     # "F1", "Hz", "dB" are words too
 
 
 # File and folder names in strings ("InputFiles//", "rec_01.dat", "data/out.bin", "C:\\x\\y.wav") get
@@ -50,6 +50,19 @@ def is_path_literal(token: str) -> bool:
     if not body or not _PATH_BODY_RE.fullmatch(body) or not re.search(r"[A-Za-z]{2}", body):
         return False
     return "/" in body or "\\\\" in body or bool(_EXT_RE.search(body))
+
+
+def prose_slash(token: str) -> bool:
+    """0.7.0b14: "Connect/disconnect", "Yes/No", "read/write": two words and one slash, with no extension, no leading
+    or trailing separator and no drive - prose, unless one of the words names a file or folder of the project (the
+    caller checks). Before, "Connect" got a folder alias from a docstring and every button text "Connect" was
+    reported as a file name the twin shows."""
+    m = LIT_RE.match(token)
+    body = m.group("body") if m else token
+    # a separator in the source text is "/" or an escaped backslash (two characters)
+    if re.match(r"[A-Za-z]:|[/~.]|\\\\", body) or re.search(r"(?:/|\\\\)$", body) or _EXT_RE.search(body):
+        return False
+    return len([p for p in re.split(r"/|\\\\", body) if p]) == 2 and len(re.findall(r"(?:/|\\\\)+", body)) == 1
 
 
 def path_words(token: str) -> list[tuple[str, str]]:
@@ -78,7 +91,7 @@ def should_hide(body: str) -> bool:
     if re.fullmatch(r"__\w+__", body):            # "__main__", "__init__": runtime names, not text
         return False
     if re.fullmatch(r"[vV]?\d+(?:\.\d+)+(?:[-+.~][0-9A-Za-z]+)*", body):
-        return False                              # "8.23.1-DEV": a version, read back by build scripts (curl)
+        return False                              # "8.23.1-DEV": a version, read back by build scripts (a large C project)
     return bool(_WORD_RE.search(SPEC_RE.sub(" ", body)))
 
 
@@ -89,7 +102,7 @@ def is_raw(pre: str) -> bool:
 
 def _spec_tokens(body: str, legacy: bool = False):
     """The specifiers, escapes, '{{' / '}}' and {fields} of a body, in order. A field is matched with its
-    nested braces: f"{header:{width}}" and f"{name + f'_{n}'}" are one field each (libopus scripts). A
+    nested braces: f"{header:{width}}" and f"{name + f'_{n}'}" are one field each (an audio codec's scripts). A
     JavaScript template field keeps its '$' (`${x}`). ``legacy``: as 0.7.0b9 and older read it."""
     spec_re = _LEGACY_SPEC_RE if legacy else SPEC_RE
     i, n = 0, len(body)

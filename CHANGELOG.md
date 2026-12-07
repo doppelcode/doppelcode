@@ -1,7 +1,7 @@
 # Changelog
 
-**Version:** 1.14
-**Date:** 2026-12-03
+**Version:** 1.17
+**Date:** 2026-12-07
 **Scope:** One line per DoppelCode version since 0.4.0
 
 ---
@@ -9,8 +9,10 @@
 ## Table of Contents
 
 1. [Versions](#1-versions)
-2. [Upgrading from 0.7.0b12](#2-upgrading-from-070b12)
-3. [Upgrading from 0.7.0b11](#3-upgrading-from-070b11)
+2. [0.7.0b14 in detail](#2-070b14-in-detail)
+3. [Upgrading from 0.7.0b13](#3-upgrading-from-070b13)
+4. [Upgrading from 0.7.0b12](#4-upgrading-from-070b12)
+5. [Upgrading from 0.7.0b11](#5-upgrading-from-070b11)
 
 ---
 
@@ -18,6 +20,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.7.0b14 | 2026-12-07 | Several projects in one request, more credential formats, skipped assembly and build output named, names the compiler provides, translate and check changes. See [0.7.0b14 in detail](#2-070b14-in-detail) and [Upgrading from 0.7.0b13](#3-upgrading-from-070b13). |
 | 0.7.0b13 | 2026-12-04 | **Hardening for untrusted project config and file encodings.** A project's `.doppel` folder may come from someone else (a copied or cloned project): tools and compiler flags its config names, and a twin folder its config or vault names, are used only after you confirm them once on your computer with the new `doppel trust PROJECT` (kept per user in `~/.doppelcode`, a changed value is asked about again); a folder you name with `--out` or `init --twin-root`, DoppelCode's default next to the project and every folder an export wrote count as confirmed. The twin folder must be new, empty or this project's own twin; `twin_dir` / `twin_root` must be absolute paths; a vault whose twin folder or file paths are not valid is refused; programs found by name are looked up on the search path only. Files in UTF-16 / UTF-32 or with NUL bytes are not exported, also not as data files (export names them; save them as UTF-8), and `check` fails on such a file anywhere in the twin. `check` finds sensitive terms with non-ASCII letters in files saved in an 8-bit code page (Windows-1250 to 1258 and the common East Asian ones). Export stops when the twin would get a credential (by its format, as `check` finds them, also in data files `data_files: copy` copies; `leak_allow` accepts a masked value) or the body of a hidden function. **Also:** `doppel report` counts every function once: functions = bodies sent + withheld + not exported yet (a function an earlier export sent and that is withheld now was counted as both; one added since the last export as neither); a note says how many withheld functions an earlier export sent. `doppel secrets suggest --json`: every candidate (file, function, line, text, rule, symbol, marked) for the VS Code extension. |
 | 0.7.0b12 | 2026-12-03 | **Where the twin goes:** `twin_dir` / `twin_root` in the config now win over the folder an earlier export used: the next export moves the twin ("moved: from ..."; the old twin is left for you to delete); a missing twin folder is created (owner-only on Linux and macOS, "created: ...") and export stops if it cannot be, never writing elsewhere; a deleted, emptied or moved twin gets a fresh twin (only real changes the AI made and you did not import refuse); `init --twin-root` removes `twin_dir`; `twin_dir` / `twin_root` written as text (`"null"`, `"none"`, empty) count as not set, with a note; the twin never goes inside the project, nor the project inside the twin (export stops), and a twin left inside a project by an older run is never exported as project code. **What the twin holds:** export removes and lists files that are no longer exported ("removed from twin: ...", e.g. a file added to `ignore`) and lists files new to the twin ("new in twin: ..."); the twin marker holds a hash of the project path, so a `.doppel` folder made again finds its own twin. **Config backups:** `config.json.bak` on every config change DoppelCode makes, a per-user copy on every export (`~/.doppelcode`, or `DOPPELCODE_HOME`); `init` on a new config warns that exclusions and sensitive terms are back to defaults and offers `init --restore`. **Rejecting the AI's changes:** `import --discard [--only FILE] [--dry-run]` puts the twin back from the hash-checked twin base, never writing to the project. **Credentials:** `check` reports credentials by format (API keys, PEM private keys, JWTs, passwords in connection strings; always masked) as leaks and high-entropy password or token values as hints; `translate --to-twin` warns about them; `leak_allow` accepts a finding by its masked form. **Program output:** `hide_output_strings` (on in new configs) hides text passed to printf / puts / print / logging even with `strings: scrub`; `output_functions` names your own log macros. **Comments:** with `comments: hide`, comments in Markdown (`<!-- ... -->`), YAML and TOML, pip requirement files and `configure.ac` (`#`, `dnl`) are hidden too; code blocks, YAML block text, TOML multi-line strings and m4-quoted text stay; `check` counts a copyright after a key (Markdown front matter) as an author line. **Python:** with `strings: hide`, the key of a named %-format (`"%(rate)d" % {"rate": rate}`, also `dict(...)` and `locals()`) follows the mapping, so the twin runs it (b11 raised `KeyError`). See "Upgrading from 0.7.0b11" below. |
 | 0.7.0b11 | 2026-12-03 | Comments in script files (shell, Perl, PowerShell, batch, `#!` scripts) hidden with `comments: hide`, conservatively (heredocs, POD and Perl trailing comments stay). Absolute paths in build and script files hidden whole: quoted paths with spaces and paths right after `-I` / `-L` / `/LIBPATH:`; `check` flags any left in the twin. `twin_root` and `init --twin-root` for a neutral twin folder (`init` prints a tip; the default is unchanged); `check` hints when the twin's path holds a sensitive term or part of the project name. `translate` maps only the names the last export used (not names only in files now ignored). GCC / Clang attribute names (`format`, `unused`, ...) never renamed. |
@@ -49,7 +52,68 @@
 | 0.5.0 | 2026-11-27 | Withheld functions: the AI sees the signature, the body stays on the owner's PC. |
 | 0.4.0 | 2026-11-27 | Secret constants and the exposure ledger (`doppel report`, exposure budgets). |
 
-## 2. Upgrading from 0.7.0b12
+## 2. 0.7.0b14 in detail
+
+**Several projects**
+
+- `doppel translate --set SET_FILE` translates one request for several projects at once. Each project keeps its own vault and its own twin names (`v_1_0001`, `v_2_0001`); its twin is a `project_N` folder.
+- A line or code block about one project is translated with that project's vault. A name only another project knows is translated with that project's vault.
+- A name two projects map differently is never guessed: you get the choices and answer with `--choose NAME=N` or `--prefer N`.
+- In the reply, a twin name two projects read differently is shown both ways. This works with `--stream` too.
+- `export --out DIR --out-from-config` writes to a twin folder taken from the config only when it is this project's twin or you confirmed it with `doppel trust PROJECT --twin DIR`.
+
+**Credentials**
+
+- More key formats are leaks: `AIza...`, `glpat-...`, `hf_...`, `npm_...`, `rk_live_...` and `PRIVATE KEY BLOCK` headers.
+- Passwords in key=value connection strings, account keys and `Bearer` tokens are warnings with file and line; check and export go on.
+
+**Assembly and build output**
+
+- Assembly is still not supported, but never silent: export names every skipped file and says which ones look like assembly.
+- `check` warns when names are defined only in files that were not exported (the twin will not link) and finds the forms a C name takes in assembly.
+- A folder with compiled objects or linked programs and no source is left out; `keep_build_dirs` keeps one.
+
+**Compiler names**
+
+- Types and keywords your compiler provides itself (fixed-point types, for example) can be listed in `compiler_names`; they are never renamed. `doppel compiler-names add / remove / list` edits the list.
+- A short built-in list of common compiler-provided names is kept when your project never declares them.
+- `check` gives a hint for a renamed name that looks compiler-provided.
+
+**Translate**
+
+- A plain word in a request is a name only in backticks, in a code fence or directly before `(`.
+- A keyword of the project's languages is never reported as part of a real name.
+
+**Check**
+
+- Every leak line says where it is: `[code]`, `[string]`, `[comment]`, `[text file]` or `[file name]`. `.doppel/leaks.json` lists each finding for tools.
+- A word the twin keeps as a library name (`port`, `baudrate`) is a hint, not a leak, also inside your names or the project folder's name. Only `sensitive_terms` and the uncommon words of a codename folder keep it a leak.
+- Two words with a slash in a string (`"Yes/No"`) are a path only when one of them is a file or folder of the project.
+- `.doppel` gets a `.gitignore` that keeps everything but `config.json` out of version control. `check` warns when git tracks `config.json` and it lists private words.
+- Python: strings the twin hides from program output are compared as hidden; a real difference names the file, the line and the first node that differs.
+
+**Also**
+
+- `doppel withhold add / remove PROJECT ENTRY... [--json]` edits the withheld functions.
+- `doppel lookup PROJECT NAME` says why the twin keeps one of your identifiers as it is.
+- With `strings: scrub`, small secret-table numbers in strings and Python dict keys made with `dict(...)` follow their names. Export warns, as check does, when strings stay readable next to withheld functions or secrets.
+- The exposure ledger records every export.
+- The twin's notes ask the agent to answer in the request's language and to write `CHANGE REQUEST B_NNNN: <what to change>` for a change inside a withheld function.
+- Every command stops with one line when the project folder is missing or not a folder. `init` warns about defaults only when the project had a config before.
+
+## 3. Upgrading from 0.7.0b13
+
+What behaves differently after `pip install --upgrade doppelcode` (existing configs keep their values):
+
+- **`check` and `export` can stop where b13 passed:** the new key formats (`AIza...`, `glpat-...`, `hf_...`, `npm_...`, `rk_live_...`) and `PRIVATE KEY BLOCK` headers are leaks. Remove them, add the file to `ignore`, or accept a known example value in `leak_allow` by its masked form.
+- **New warnings and hints, exit codes unchanged:** `Password=` values in connection strings, account keys and `Bearer` tokens; a `config.json` that git tracks and that lists private words; renamed names that look compiler-provided.
+- **`check` can pass where b13 failed:** a word the twin keeps as a library name is a hint, also inside your own names and the project folder's name.
+- **`.doppel/.gitignore` is new.** It is written once and never changed. A vault you committed before stays tracked: `git rm --cached .doppel/vault.json` takes it out.
+- **The twin changes in a few places:** Python dict keys made with `dict(...)` are renamed with their variables (with `strings: scrub` or `hide`); common compiler-provided names the project never declares (`accum`, `fract`, `sat`, `char16_t`, ...) are no longer renamed; folders with build output and no source are no longer exported (`keep_build_dirs` keeps one).
+- **The exposure ledger** gets a session line for every export, also when no body is new.
+
+
+## 4. Upgrading from 0.7.0b12
 
 What behaves differently after `pip install --upgrade doppelcode` (existing configs keep their values):
 
@@ -60,7 +124,7 @@ What behaves differently after `pip install --upgrade doppelcode` (existing conf
 - **Export stops on credentials** that `check` reports as leaks (API keys, private key blocks, JWTs, passwords in connection strings): remove them, add the file to `ignore`, or accept a known example value in `leak_allow` by its masked form.
 - **`doppel report`** counts every function once (sent, withheld, or not exported yet).
 
-## 3. Upgrading from 0.7.0b11
+## 5. Upgrading from 0.7.0b11
 
 What behaves differently after `pip install --upgrade doppelcode` (existing configs keep their values):
 

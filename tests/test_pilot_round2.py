@@ -1,4 +1,4 @@
-"""Pilot round 2 findings (pilot/round2/Pilot_Round2_Results_v1.0.md, section 5)."""
+"""Findings from trial runs on real projects, with invented fixtures."""
 
 from __future__ import annotations
 
@@ -18,15 +18,15 @@ from doppelcode.project import Project, python_dict_keys, python_library_keys  #
 
 FEATURES = '''def extract(frame):
     """Feature extraction."""
-    pitch = frame[0] * 2
-    out = {'pitch': pitch, 'f1': frame[1], 'f2_f1_ratio': frame[2] / frame[1],
-           'spectral_centroid': sum(frame), 'energy': max(frame)}
+    level = frame[0] * 2
+    out = {'level': level, 'f1': frame[1], 'f2_f1_gap': frame[2] / frame[1],
+           'spectral_crest': sum(frame), 'energy': max(frame)}
     return out
 
 
 def classify(features):
     if 'energy' in features and features.get('energy') > 3:
-        return features['spectral_centroid'] + features['pitch']
+        return features['spectral_crest'] + features['level']
     return 0
 '''
 
@@ -67,10 +67,10 @@ class StringsDefaultTests(Base):
         self.assertEqual(self.cfg({"secret_values": ["0.97"], "strings": "keep"})["strings"], "keep")
 
     def test_banner_hidden_in_a_protected_twin(self):
-        src = 'GAIN = 0.97\n\n\ndef welcome():\n    print("ACCURATE REAL-TIME GENDER VOICE DETECTOR")\n'
+        src = 'GAIN = 0.97\n\n\ndef welcome():\n    print("PRECISE REAL-TIME TIDE LEVEL MONITOR")\n'
         orig, twin = self.project({"m.py": src}, {"secret_symbols": ["GAIN"]})
         text = next(p for p in twin.glob("*.py") if p.name != "doppel_secrets.py").read_text(encoding="utf-8")
-        self.assertNotIn("GENDER", text)
+        self.assertNotIn("TIDE", text)
         self.assertRegex(text, r'print\("str_\d{4}"\)')
         rep = Project(orig).check(compile_check=True)
         self.assertEqual((rep.roundtrip_failures, rep.python_differ), ([], []))
@@ -94,14 +94,14 @@ class DictKeyTests(Base):
 
     def test_keys_found(self):
         self.assertEqual(python_dict_keys(FEATURES),
-                         {"pitch", "f1", "f2_f1_ratio", "spectral_centroid", "energy"})
+                         {"level", "f1", "f2_f1_gap", "spectral_crest", "energy"})
         self.assertEqual(python_dict_keys("x = d['Content-Type'] + d['a b'] + d[0]\n"), set())
 
     def test_all_keys_aliased_and_restored(self):
         for strings in ("scrub", "hide"):
             orig, twin = self.project({"m.py": FEATURES}, {"strings": strings})
             text = next(twin.glob("*.py")).read_text(encoding="utf-8")
-            for key in ("'pitch'", "'f1'", "'f2_f1_ratio'", "'spectral_centroid'", "'energy'"):
+            for key in ("'level'", "'f1'", "'f2_f1_gap'", "'spectral_crest'", "'energy'"):
                 self.assertNotIn(key, text, (strings, key))
             self.assertEqual(len(set(re.findall(r"'(w_\d{4}|v_\d{4})'", text))), 5, text)
             ns: dict = {}
@@ -119,16 +119,16 @@ class DictKeyTests(Base):
             self.tmp.mkdir()
 
     def test_library_name_is_no_reason_to_keep_a_key(self):
-        """Round 5: 'f2' is a public name in numpy, yet features['f2'] is the project's own dict."""
-        src = ('import os\n\n\ndef feats(a, b):\n    d = {}\n    d["f2"] = a\n    d["pitch"] = b\n'
+        """'f2' is a public name in numpy, yet features['f2'] is the project's own dict."""
+        src = ('import os\n\n\ndef feats(a, b):\n    d = {}\n    d["f2"] = a\n    d["level"] = b\n'
                '    return d\n\n\ndef show(d):\n'
-               '    return f"{d[\'f2\']:.0f} {d[\'pitch\']}", os.environ.get("HOME")\n')
+               '    return f"{d[\'f2\']:.0f} {d[\'level\']}", os.environ.get("HOME")\n')
         from unittest import mock
-        with mock.patch("doppelcode.pyharvest.harvest", return_value=({"f2", "pitch", "environ", "get"}, set())):
+        with mock.patch("doppelcode.pyharvest.harvest", return_value=({"f2", "level", "environ", "get"}, set())):
             orig, twin = self.project({"m.py": src}, {"strings": "hide"})
         text = next(twin.glob("*.py")).read_text(encoding="utf-8")
         self.assertNotIn("f2", text)
-        self.assertNotIn("pitch", text)
+        self.assertNotIn("level", text)
         self.assertIn("environ.get(", text)
         rep = Project(orig).check(compile_check=True)
         self.assertEqual((rep.roundtrip_failures, rep.python_differ), ([], []))
@@ -140,7 +140,7 @@ class DictKeyTests(Base):
 
     def test_keep_mode_keeps_keys(self):
         _, twin = self.project({"m.py": FEATURES}, {"strings": "keep"})
-        self.assertIn("'spectral_centroid'", next(twin.glob("*.py")).read_text(encoding="utf-8"))
+        self.assertIn("'spectral_crest'", next(twin.glob("*.py")).read_text(encoding="utf-8"))
 
 
 class LeakScanTests(Base):
@@ -154,10 +154,10 @@ class LeakScanTests(Base):
         self.assertEqual([l.split(":")[1] for l in leaks if "user name" in l], ["7"])
 
     def test_prose_spelling_a_name_is_a_hint(self):
-        src = ('def detect_symbol(x):\n    # we detect symbol edges here\n    return x\n')
+        src = ('def detect_edge(x):\n    # we detect edge points here\n    return x\n')
         orig, _ = self.project({"m.py": src}, {"comments": "scrub"})
         rep = Project(orig).check(compile_check=False)
-        self.assertTrue(any("'detect symbol' spells out the name detect_symbol" in h for h in rep.hints), rep.hints)
+        self.assertTrue(any("'detect edge' spells out the name detect_edge" in h for h in rep.hints), rep.hints)
         self.assertEqual(rep.leaks, [])
         self.assertTrue(rep.ok)                                         # a hint is not a failure
 
@@ -171,18 +171,18 @@ class ImportReportTests(Base):
         text = p.read_text(encoding="utf-8")
         vault = json.loads((orig / ".doppel" / "vault.json").read_text(encoding="utf-8"))
         feat = vault["words"]["features"]
-        p.write_text(text + f"\n\ndef analyze_file(chunk):\n    {feat} = len(chunk)\n"
+        p.write_text(text + f"\n\ndef scan_block(chunk):\n    {feat} = len(chunk)\n"
                             f"    for c in chunk:\n        if c is None:\n            continue\n"
                             f"    return getattr(chunk, 'x', {feat})\n", encoding="utf-8")
         rep = Project(orig).import_changes()
         self.assertEqual(rep.refused, [])
-        self.assertTrue(any(f"analyze_file uses {feat}" in w and "'features'" in w for w in rep.alias_warnings),
+        self.assertTrue(any(f"scan_block uses {feat}" in w and "'features'" in w for w in rep.alias_warnings),
                         rep.alias_warnings)
-        self.assertEqual(rep.new_identifiers, {"analyze_file", "chunk", "c"})
+        self.assertEqual(rep.new_identifiers, {"scan_block", "chunk", "c"})
 
 
 class CommentKeepTests(Base):
-    """Pilot round 3: DeepSeek returned whole functions without their // cmt_ placeholders."""
+    """A chat model returned whole functions without their // cmt_ placeholders."""
 
     def test_unit(self):
         from doppelcode import commentkeep
@@ -217,7 +217,7 @@ class CommentKeepTests(Base):
 
 
 class Round4LeakTests(Base):
-    """Pilot round 4: secrets used only inside withheld bodies were still listed in doppel_secrets.*, and short
+    """Secrets used only inside withheld bodies were still listed in doppel_secrets.*, and short
     labels such as "F1" stayed in hidden strings."""
 
     SRC = ('GAIN = 0.97\nLIMIT = 145\n\n\ndef core(x):\n    return x * 3.3 + 0.015\n\n\n'

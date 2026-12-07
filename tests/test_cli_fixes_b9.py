@@ -1,4 +1,4 @@
-"""DoppelCode 0.7.0b9: the CLI fixes of task 1.64 (copied / moved projects, the twin_base check, .doppel next to
+"""CLI fixes (copied / moved projects, the twin_base check, .doppel next to
 .cobf, the twin_ prefix, author lines and sensitive terms from init, name parts in source comments and strings,
 the --help wording)."""
 
@@ -45,7 +45,7 @@ def tree(folder: Path) -> dict[str, bytes]:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        # resolved: on Windows the temp folder may be an 8.3 short name (RUNNER~1 on GitHub Actions), and
+        # resolved: on Windows the temp folder may be an 8.3 short name (RUNNER~1 on a CI runner), and
         # DoppelCode reports the long one
         self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b9_")).resolve()
         self.orig, self.twin = self.tmp / "p", self.tmp / "tw"
@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
 
 
 class CopiedProjectTests(Base):
-    """Item 1: a project copied with its .doppel folder must not share the other project's twin."""
+    """A project copied with its .doppel folder must not share the other project's twin."""
 
     def test_copy_gets_its_own_twin(self):
         Project(self.orig, self.twin).export()
@@ -118,7 +118,7 @@ class CopiedProjectTests(Base):
 
 
 class TwinBaseTests(Base):
-    """Item 2: import refuses when a snapshot in .doppel/twin_base changed."""
+    """Import refuses when a snapshot in .doppel/twin_base changed."""
 
     def test_edited_snapshot_refused(self):
         Project(self.orig, self.twin).export()
@@ -151,7 +151,7 @@ class TwinBaseTests(Base):
 
 
 class StateFolderTests(Base):
-    """Item 3: .doppel and .cobf in one project: the one with the vault is used, with a warning."""
+    """.doppel and .cobf in one project: the one with the vault is used, with a warning."""
 
     def test_cobf_vault_wins_over_an_empty_doppel(self):
         (self.orig / ".cobf").mkdir()
@@ -178,7 +178,7 @@ class StateFolderTests(Base):
 
 
 class TwinPrefixTests(Base):
-    """Item 4: new default twins are twin_<hash>; obf_<hash> twins keep working."""
+    """New default twins are twin_<hash>; obf_<hash> twins keep working."""
 
     def tag(self) -> str:
         return hashlib.sha1(str(self.orig.resolve()).lower().encode()).hexdigest()[:6]
@@ -268,7 +268,7 @@ class ShortPathTests(Base):
 
 
 class InitTermsTests(Base):
-    """Item 7: init prefills sensitive_terms with the OS user name and git user.name."""
+    """init prefills sensitive_terms with the OS user name and git user.name."""
 
     def git_env(self, name: str) -> dict:
         cfg = self.tmp / "gitconfig"
@@ -304,7 +304,7 @@ class InitTermsTests(Base):
 
 
 class AuthorLineTests(Base):
-    """Item 7: check flags Author / Created by / Copyright lines, grouped by name, with a leak_allow suggestion."""
+    """check flags Author / Created by / Copyright lines, grouped by name, with a leak_allow suggestion."""
 
     def test_parser(self):
         cases = {
@@ -348,7 +348,7 @@ class AuthorLineTests(Base):
 
 
 class SourceNamePartTests(Base):
-    """Item 10: parts of real names in comments and strings of source files are leaks."""
+    """Parts of real names in comments and strings of source files are leaks."""
 
     def falcon(self) -> Path:
         dest = self.tmp / "aes_project"
@@ -380,12 +380,12 @@ class SourceNamePartTests(Base):
 
     def test_python_docstring_and_string(self):
         (self.orig / "m.py").write_text(
-            'def goertzel_detect(x):\n    """Goertzel bank, see the Goertzel paper."""\n    return x\n\n\n'
-            'def goertzel_power(x):\n    label = "goertzel-v2 output"\n    return goertzel_detect(x)\n',
+            'def kestrel_detect(x):\n    """Kestrel bank, see the Kestrel paper."""\n    return x\n\n\n'
+            'def kestrel_power(x):\n    label = "kestrel-v2 output"\n    return kestrel_detect(x)\n',
             encoding="utf-8")
         Project(self.orig, self.twin).export()
         rep = Project(self.orig).check(compile_check=False)
-        lines = {l.split(":")[1] for l in rep.leaks if "'goertzel'" in l}
+        lines = {l.split(":")[1] for l in rep.leaks if "'kestrel'" in l}
         self.assertEqual(lines, {"2", "7"})
 
 
@@ -514,7 +514,7 @@ class BaseHashTests(Base):
 
 
 class HelpWordingTests(unittest.TestCase):
-    """Item 11: --help says twin, not obfuscated."""
+    """--help says twin, not obfuscated."""
 
     def test_help(self):
         for argv in (["--help"], ["export", "--help"]):

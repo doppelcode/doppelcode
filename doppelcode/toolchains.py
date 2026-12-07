@@ -80,10 +80,10 @@ def find_csc(configured: str | None = None) -> Tool | None:
     if configured:
         return Tool("csc", [configured], kind="roslyn" if "roslyn" in configured.lower() else "framework") \
             if Path(configured).is_file() else None
-    # 1. Visual Studio / Build Tools: Roslyn csc.exe (modern C#, targets .NET Framework).
+    # 1. The IDE build tools: Roslyn csc.exe (modern C#, targets .NET Framework).
     for path in _existing(_globs([r"C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\Roslyn\csc.exe",
                                   r"C:\Program Files (x86)\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\Roslyn\csc.exe"])):
-        return Tool("csc (Visual Studio Roslyn)", [path], kind="roslyn")
+        return Tool("csc (IDE build tools)", [path], kind="roslyn")
     # 2. .NET SDK: dotnet + sdk/<v>/Roslyn/bincore/csc.dll with the reference pack's assemblies.
     dotnet = _existing([_which("dotnet"), r"C:\Program Files\dotnet\dotnet.exe",
                         str(Path.home() / ".dotnet" / "dotnet.exe")])
@@ -108,12 +108,12 @@ def find_node(configured: str | None = None) -> Tool | None:
     cands += [_which("node"), r"C:\Program Files\nodejs\node.exe"]
     for path in _existing(cands):
         return Tool("node", [path])
-    # VS Code ships Node (Electron); ELECTRON_RUN_AS_NODE makes Code.exe behave as plain node.
+    # The editor ships a JS runtime; ELECTRON_RUN_AS_NODE makes its program behave as plain node.
     local = os.environ.get("LOCALAPPDATA", "")
     for path in _existing([os.path.join(local, "Programs", "Microsoft VS Code", "Code.exe"),
                            r"C:\Program Files\Microsoft VS Code\Code.exe"]):
         env = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
-        return Tool("node (VS Code)", [path], env=env)
+        return Tool("node (the editor's runtime)", [path], env=env)
     return None
 
 

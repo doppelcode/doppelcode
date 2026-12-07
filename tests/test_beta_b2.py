@@ -1,4 +1,4 @@
-"""DoppelCode (then cobf) 0.7.0b2: defaults that work on a first try (Beta_Final_Fixes_Request, items 1 to 4)."""
+"""Defaults that work on a first try."""
 
 from __future__ import annotations
 
@@ -42,14 +42,14 @@ CMAKE = {"gain.c": "int gain_apply(int x) { return x * 2; }\n",
 
 
 class CMakeDefaultTests(Base):
-    """Item 1 (P12) and item 4: a CMake project keeps file names and target names by default."""
+    """A CMake project keeps file names and target names by default."""
 
     def test_empty_config(self):
         orig, twin, proj = self.project(CMAKE, None)
         self.assertTrue((twin / "gain.c").is_file())
         self.assertRegex((twin / "gain.c").read_text(encoding="utf-8"), r"int fn_\d{4}\(")
         cm = (twin / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertIn("add_library(gain STATIC gain.c)", cm)            # item 4: the target keeps its name
+        self.assertIn("add_library(gain STATIC gain.c)", cm)            # the target keeps its name
         self.assertIn("add_executable(gain-demo gain.c)", cm)
         self.assertTrue(any("CMake build found" in n and '"rename_files": true' in n for n in proj.auto_notes))
         self.assertEqual(Project(orig).check(compile_check=False).roundtrip_failures, [])
@@ -84,7 +84,7 @@ PYTEST = {
 
 
 class PytestDefaultTests(Base):
-    """Item 2 (P9): pytest finds tests, hooks and fixtures by name; they stay by default."""
+    """pytest finds tests, hooks and fixtures by name; they stay by default."""
 
     def test_names_kept(self):
         orig, twin, proj = self.project(PYTEST, None)
@@ -105,7 +105,7 @@ class PytestDefaultTests(Base):
 
 
 class ShebangScriptTests(Base):
-    """Item 3 (P10): scripts without an extension that start with '#!' are copied as text."""
+    """Scripts without an extension that start with '#!' are copied as text."""
 
     def test_script_copied(self):
         files = {"gain.c": CMAKE["gain.c"],
@@ -121,7 +121,7 @@ class ShebangScriptTests(Base):
 
 
 class BuildInputTests(Base):
-    """Text files a build file names are build inputs (curl docs: symbols-in-versions, mainpage.idx)."""
+    """Text files a build file names are build inputs (a large C project's docs: symbols-in-versions, mainpage.idx)."""
 
     FILES = dict(CMAKE)
     FILES["CMakeLists.txt"] += ("add_custom_command(OUTPUT syms.md COMMAND perl ${CMAKE_SOURCE_DIR}/mksyms.pl "

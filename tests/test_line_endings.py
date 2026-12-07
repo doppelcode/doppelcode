@@ -1,6 +1,6 @@
 """DoppelCode 0.7.0b5: line ends do not take part in the merge.
 
-Found by the VS Code git test: the AI adds LF lines to a CRLF file, import copies them into the original, the
+Found by the editor extension's git test: the AI adds LF lines to a CRLF file, import copies them into the original, the
 user's editor saves the whole file as CRLF again, and the AI's next change next to those lines conflicted.
 """
 

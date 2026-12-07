@@ -19,7 +19,7 @@ from . import lexer
 from . import pyparse
 
 SECRET_PREFIX = "K_"
-SECRET_ALIAS_RE = re.compile(r"K_\d{4,}")
+SECRET_ALIAS_RE = re.compile(r"K_(?:\d{1,3}_)?\d{4,}")
 TAG = "doppel:secret"
 LEGACY_TAG = "cobf:secret"         # still read in the original's comments
 COMMON = {0.0, 1.0, -1.0, 2.0, 0.5}
@@ -121,7 +121,7 @@ def _telling_small_table(text: str, lang: str) -> bool:
 
 def table_keys(sites: list[Site], lang: str) -> set[tuple[float, bool]]:
     """Keys of the elements of the secret tables among `sites`: a table's values must not show up as
-    literals elsewhere (pilot round 2: a test generator hard-coded 4 of the 16 secret tones)."""
+    literals elsewhere (a test generator that hard-codes some of them, for example)."""
     out: set[tuple[float, bool]] = set()
     for s in sites:
         if s.kind == "array":
@@ -136,7 +136,7 @@ _TABLE_NAME_RE = re.compile(r"(\w+)\s*(?:\[[^\]]*\]\s*)*(?::[^=\n]*)?=\s*$")
 
 
 def table_name(src: str, start: int) -> str | None:
-    """`const int target_sequence[] = {...}` / `TABLE = [...]`: the name the table at `start` is assigned to."""
+    """`const int pick_order[] = {...}` / `TABLE = [...]`: the name the table at `start` is assigned to."""
     m = _TABLE_NAME_RE.search(src[max(0, start - 200):start])
     return m.group(1) if m else None
 
@@ -144,8 +144,8 @@ def table_name(src: str, start: int) -> str | None:
 def local_small_values(marked) -> dict[str, list[tuple[int, int, set[float]]]]:
     """Small integer elements of secret tables ({10, 5, 3, 1}) are too common to hide everywhere, but in the
     strings and comments of a function that uses the table - its name, one of its other values, or a table
-    linked to it by indexing (`frequencies[target_sequence[i]]`) - they tell the table (pilot round 2: a test
-    generator printed "Symbol 10 / 5 / 3"). `marked`: (file, source, FileSecrets) of each file.
+    linked to it by indexing (`tone_table[pick_order[i]]`) - they tell the table (a test generator
+    that prints "Tone 10 / 5 / 3"). `marked`: (file, source, FileSecrets) of each file.
     -> file -> [(body start, body end, small values to hide in that body's text)]."""
     from . import ledger
     tables: list[tuple[str | None, set[float], set[float]]] = []

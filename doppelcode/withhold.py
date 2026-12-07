@@ -24,9 +24,9 @@ PY_STUB = 'raise NotImplementedError("doppel: body withheld ({id})")'
 # C / C++: a non-void function returns a zero value, so the twin builds with -Werror=return-type.
 C_STUB = "{{ /* doppel: body withheld ({id}) */{ret} }}"
 STUB_RE = re.compile(
-    r'raise NotImplementedError\("(?:doppel|cobf): body withheld \((B_\d{4,})\)"\)'
-    r"|\.\.\.  # cobf: body withheld \((B_\d{4,})\)"                     # cobf 0.5.0 twins
-    r"|\{ /\* (?:doppel|cobf): body withheld \((B_\d{4,})\) \*/(?: (?:return|throw)\b[^;]*;)? \}")
+    r'raise NotImplementedError\("(?:doppel|cobf): body withheld \((B_(?:\d{1,3}_)?\d{4,})\)"\)'
+    r"|\.\.\.  # cobf: body withheld \((B_(?:\d{1,3}_)?\d{4,})\)"                     # cobf 0.5.0 twins
+    r"|\{ /\* (?:doppel|cobf): body withheld \((B_(?:\d{1,3}_)?\d{4,})\) \*/(?: (?:return|throw)\b[^;]*;)? \}")
 
 _NOT_TYPE = re.compile(r"\b(?:static|extern|inline|__inline|__inline__|__forceinline|_Noreturn|virtual|explicit|"
                        r"constexpr|consteval|friend|register|__declspec\s*\([^)]*\)|"
@@ -137,6 +137,86 @@ class Plan:
         if spans:
             self.files[rel] = {a: (b, stub(lang, bid, ret)) for a, b, bid, ret in spans}
             self.symbols[rel] = {self.store[bid]["symbol"] for _, _, bid, _ in spans}
+
+
+# -- doppel withhold add / remove ---------------------------------------------------------------
+# The editor extension called its own config writer and its own port of the function parser; the CLI owns the edit
+# now. An entry with "::" is a function (core_functions); any other entry is a file or folder (core_modules, a folder
+# written with a trailing "/"). The same normalization as the extension: "\" is "/", a trailing "/" does not make
+# two module entries different.
+
+_SYMBOL_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+
+
+def _safe_rel(text: str, what: str) -> str:
+    from .project import DoppelError
+    rel = text.strip().replace("\\", "/").rstrip("/")
+    parts = rel.split("/")
+    if (not rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel)
+            or any(p in ("", ".", "..") for p in parts)):
+        raise DoppelError(f"{what} {text!r}: give a path inside the project, relative to its folder "
+                          "(no absolute path, no '..')")
+    return rel
+
+
+def same_module(a: str, b: str) -> bool:
+    return a.replace("\\", "/").rstrip("/") == b.replace("\\", "/").rstrip("/")
+
+
+def parse_entry(project, text: str, check: bool) -> tuple[str, str]:
+    """(config key, entry as written to the config). ``check`` (add): the file or folder must be in the project, and
+    a function must be one the parser finds in its file (``file::Class`` names every method of a class)."""
+    from .project import DoppelError, decode
+    if "::" in text:
+        f, _, sym = text.partition("::")
+        rel = _safe_rel(f, "the file of")
+        if not _SYMBOL_RE.fullmatch(sym):
+            raise DoppelError(f"{text!r}: give a function as FILE::NAME (a method as FILE::Class.method)")
+        if check:
+            path = project.root / rel
+            if not path.is_file():
+                raise DoppelError(f"{text!r}: no such file in the project: {rel}")
+            lang = project._mode_for(rel)
+            if lang not in LANGS:
+                raise DoppelError(f"{text!r}: functions can be withheld in Python, C and C++ files only")
+            names = {fn.symbol.split("#")[0] for fn in ledger.functions(decode(path.read_bytes()), lang)}
+            if not any(n == sym or n.startswith(sym + ".") for n in names):
+                raise DoppelError(f"{text!r}: no function {sym} in {rel}")
+        return "core_functions", f"{rel}::{sym}"
+    rel = _safe_rel(text, "")
+    if check:
+        path = project.root / rel
+        if not path.exists():
+            raise DoppelError(f"{text!r}: no such file or folder in the project")
+        return "core_modules", rel + "/" if path.is_dir() else rel
+    return "core_modules", rel + ("/" if text.strip().replace("\\", "/").endswith("/") else "")
+
+
+def edit(project, action: str, texts: list[str]) -> dict:
+    """``withhold add`` / ``remove``: every entry is read first (one bad entry changes nothing), then the config is
+    written once. Returns {"changed": [{key, entry}], "unchanged": [...], "strings_hidden": bool}."""
+    from .config import PROTECTION_KEYS, set_config_values, user_config
+    entries = [parse_entry(project, t, check=action == "add") for t in texts]
+    user = user_config(project.root)
+    lists = {k: list(user.get(k) or []) for k in ("core_functions", "core_modules")}
+    changed, unchanged = [], []
+    for key, entry in entries:
+        cur = lists[key]
+        hit = [e for e in cur if (same_module(e, entry) if key == "core_modules" else e == entry)]
+        if action == "add" and not hit:
+            cur.append(entry)
+            changed.append({"key": key, "entry": entry})
+        elif action == "remove" and hit:
+            lists[key] = [e for e in cur if e not in hit]
+            changed.append({"key": key, "entry": hit[0]})
+        else:
+            unchanged.append({"key": key, "entry": entry})
+    before = any(user.get(k) for k in PROTECTION_KEYS)
+    if changed:
+        set_config_values(project.root, {k: v for k, v in lists.items() if v != list(user.get(k) or [])})
+    after = any((lists.get(k) if k in lists else user.get(k)) for k in PROTECTION_KEYS)
+    return {"changed": changed, "unchanged": unchanged,
+            "strings_hidden": "strings" not in user and after and not before}
 
 
 def restore(text: str, store: dict[str, dict]) -> str:

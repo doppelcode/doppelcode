@@ -1,6 +1,5 @@
-"""DoppelCode 0.7.0b10 (Part A of the b10 request): build_names rename with CMake functions (A1), leak-check
-noise (A3), struct fields in import's alias check (A7), the default ignore list (A2). Format specifiers in
-hidden strings (A1): test_b10_format.py."""
+"""build_names rename with CMake functions, leak-check noise, struct fields in import's alias check, the default
+ignore list. Format specifiers in hidden strings: test_b10_format.py."""
 
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ from doppelcode.prompt import PromptTranslator  # noqa: E402
 from doppelcode.project import Project  # noqa: E402
 
 class BuildNamesCMakeTests(unittest.TestCase):
-    """build_names "rename" with a CMake function the project defines (found on libopus)."""
+    """build_names "rename" with a CMake function the project defines (found on an audio codec)."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b10_")).resolve()
@@ -31,7 +30,7 @@ class BuildNamesCMakeTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_build_names_rename_renames_a_cmake_function_at_its_calls(self):
-        """libopus with build_names rename: function(opus_supports_cpu_detection ...) was renamed, its call in
+        """An audio codec with build_names rename: function(codec_supports_cpu_detection ...) was renamed, its call in
         another CMake file was not, and configure failed ("Unknown CMake command")."""
         orig = self.tmp / "p"
         (orig / "cmake").mkdir(parents=True)
@@ -57,7 +56,7 @@ class BuildNamesCMakeTests(unittest.TestCase):
         self.assertEqual(p.check(compile_check=False).roundtrip_failures, [])
 
 
-# A3: an AudioSequence-like project with made-up names. Its folder name is made of common words.
+# a project with made-up names. Its folder name is made of common words.
 TONE_C = """/* ToneSequence - symbol detection for audio frames
  * Author: Jane Example
  * Internal tool of Example Corp
@@ -70,7 +69,7 @@ int frequency_index;
 int return_value0;
 
 /* the symbol frequency of each audio frame; ToneSequence keeps one per frame */
-static int detect_symbol(const float *audio_frame, int frame_len)
+static int read_symbol(const float *audio_frame, int frame_len)
 {
     const char *msg = "detected symbols in audio";
     (void)msg;
@@ -88,7 +87,7 @@ static int detect_frequency(const float *audio_frame, int frame_len)
 
 int run_frames(const float *f, int n)
 {
-    return detect_symbol(f, n) + detect_frequency(f, n);
+    return read_symbol(f, n) + detect_frequency(f, n);
 }
 """
 
@@ -106,7 +105,7 @@ int atlas_read(int x)
 
 
 class LeakNoiseTests(unittest.TestCase):
-    """A3: technical words and a project name made of common words are hints; real leaks stay leaks."""
+    """Technical words and a project name made of common words are hints; real leaks stay leaks."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b10_")).resolve()
@@ -114,8 +113,7 @@ class LeakNoiseTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    # The 30 Nov AudioSequence check ran with comments scrub (the 0.7.0b9 default): the noise came from the
-    # comments scrub keeps. These tests pin scrub; test_new_defaults_hide_the_comment_noise checks 0.7.0b10's.
+    # with comments scrub (the 0.7.0b9 default) the noise came from the comments scrub keeps. These tests pin scrub; test_new_defaults_hide_the_comment_noise checks 0.7.0b10's.
     SCRUB = {"comments": "scrub"}
 
     def project(self, folder: str, files: dict[str, str], config: dict, pin: bool = True) -> Project:
@@ -192,7 +190,7 @@ class LeakNoiseTests(unittest.TestCase):
                          [("Atlas count", "warning")])
 
 
-# A7: a detector state struct with made-up names, used through '->' and '.' in a new twin file
+# a detector state struct with made-up names, used through '->' and '.' in a new twin file
 DET_H = """#ifndef DETECTOR_H
 #define DETECTOR_H
 #define MAX_SYMBOLS 8
@@ -226,7 +224,7 @@ def reset_meter(meter):
 
 
 class StructFieldImportTests(unittest.TestCase):
-    """A7: member access to a known field is a use, not a new declaration, in new and in changed files."""
+    """Member access to a known field is a use, not a new declaration, in new and in changed files."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b10_")).resolve()
@@ -323,7 +321,7 @@ class StructFieldImportTests(unittest.TestCase):
                       (self.orig / ".doppel" / "import_review.txt").read_text(encoding="utf-8"))
 
 class DefaultIgnoreTests(unittest.TestCase):
-    """A2: Eclipse-based IDE project files and source backups are ignored by default; a project whose own
+    """IDE project files and source backups are ignored by default; a project whose own
     "ignore" list misses them gets a hint from check."""
 
     LEFTOVERS = {".project": "<projectDescription><name>Example</name></projectDescription>\n",
@@ -376,7 +374,7 @@ class DefaultIgnoreTests(unittest.TestCase):
 
 class KeptFileNameTests(unittest.TestCase):
     """A CMake project keeps its file names (rename_files off): one grouped finding, not a leak line each; check
-    fails until "accept_file_names" is true, then one hint line (libopus: 957 of 1,424 leak lines)."""
+    fails until "accept_file_names" is true, then one hint line (an audio codec: 957 of 1,424 leak lines)."""
 
     CMAKE = ("cmake_minimum_required(VERSION 3.10)\nproject(Example C)\n"
              "add_library(meter src/meter_core.c src/meter_filter.c)\n"
@@ -441,7 +439,7 @@ class KeptFileNameTests(unittest.TestCase):
         self.assertFalse(rep.ok)
 
     def test_build_names_rename_keeps_cmake_modules_and_keyword_values(self):
-        """curl with build_names rename: include(CheckSymbolExists) became include(w_0642) and
+        """A large C project with build_names rename: include(CheckSymbolExists) became include(w_0642) and
         COMPATIBILITY SameMajorVersion became w_0836 when their words were also name parts of the project."""
         (self.orig / "CMakeLists.txt").write_text(
             self.CMAKE + "include(CheckSymbolExists)\ninclude(CMakePackageConfigHelpers)\n"
@@ -459,7 +457,7 @@ class KeptFileNameTests(unittest.TestCase):
         self.assertEqual(rep.roundtrip_failures, [])
 
     def test_cmake_variables_and_format_archetypes_stay(self):
-        """curl with build_names rename: CMAKE_EXTRA_INCLUDE_FILES (read by check_type_size) became w_0506, so
+        """A large C project with build_names rename: CMAKE_EXTRA_INCLUDE_FILES (read by check_type_size) became w_0506, so
         the size of curl_off_t was not found; gnu_printf in __attribute__((format(...))) became v_2406."""
         (self.orig / "CMakeLists.txt").write_text(
             self.CMAKE + "include(CheckTypeSize)\nlist(APPEND CMAKE_EXTRA_INCLUDE_FILES \"src/extra.h\")\n"
@@ -475,7 +473,7 @@ class KeptFileNameTests(unittest.TestCase):
         self.assertEqual(rep.roundtrip_failures, [])
 
     def test_a_string_naming_a_kept_file_round_trips(self):
-        """curl docs/examples/multi-formadd.c names itself in a string: with file names kept and 'multi' /
+        """A large C project's docs/examples/multi-formadd.c names itself in a string: with file names kept and 'multi' /
         'formadd' also code names, "multi-formadd.c" became "v_0028-fn_1653.c" and did not come back."""
         (self.orig / "src" / "multi-formadd.c").write_text(
             'static int multi;\nint formadd(void) { return multi; }\n'
@@ -489,7 +487,7 @@ class KeptFileNameTests(unittest.TestCase):
 
 
 class NewDefaultsTests(unittest.TestCase):
-    """A1 (Eli's decision 2b): comments hide and build_names rename by default; strings stay scrub."""
+    """Comments hide and build_names rename by default; strings stay scrub."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="doppel_b10_")).resolve()
@@ -547,7 +545,7 @@ class NewDefaultsTests(unittest.TestCase):
         from doppelcode.project import CheckReport
         Project(self.orig, self.tmp / "twin").export()
         fake = CheckReport()
-        fake.c_files, fake.compiled, fake.compiler = 2, 2, "gcc"
+        fake.c_files, fake.compiled, fake.compiler = 2, 2, "cc"
         fake.compile_errors = ["src/main.c: error: 'w_0002' undeclared"]
         out = io.StringIO()
         with redirect_stdout(out), mock.patch("doppelcode.project.Project.check", return_value=fake):

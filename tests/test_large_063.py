@@ -1,4 +1,4 @@
-"""DoppelCode (then cobf) 0.6.3: large-codebase fixes from the libopus smoke test (Large_Codebase_Fix_Request_v1.0, items 1-4)."""
+"""Fixes for large codebases."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
 
 
 class RelativeIncludeTests(Base):
-    """Item 1: '..' includes that stay inside the twin are compiled; leaving it, absolute, UNC are refused."""
+    """'..' includes that stay inside the twin are compiled; leaving it, absolute, UNC are refused."""
 
     def test_rules(self):
         files = {"mod_0032.h", "src/mod_0433.h"}.__contains__
@@ -70,7 +70,7 @@ class RelativeIncludeTests(Base):
 
 
 class LeakReportTests(Base):
-    """Item 2: leaks grouped by kind, serious ones first, full list in a file, leak_allow, common build words."""
+    """Leaks grouped by kind, serious ones first, full list in a file, leak_allow, common build words."""
 
     NAME = "zorbo"
     FILES = {
@@ -93,7 +93,9 @@ class LeakReportTests(Base):
             self.assertNotIn(common, text)                           # build words are common
         self.assertTrue(Path(rep.leaks_file).is_file())
         lines = Path(rep.leaks_file).read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[:len(rep.leaks)], rep.leaks)                  # then the hints, if any
+        # then the hints, if any; 0.7.0b14: each line ends with where it is ("[text file]", "[string]", ...)
+        self.assertEqual([re.sub(r" \[[a-z ,]+\]$", "", ln) for ln in lines[:len(rep.leaks)]], rep.leaks)
+        self.assertTrue(all(re.search(r" \[[a-z ,]+\]$", ln) for ln in lines[:len(rep.leaks)]))
 
     @staticmethod
     def ai_writes_a_path(twin: Path) -> None:
@@ -108,14 +110,14 @@ class LeakReportTests(Base):
         self.assertEqual(kinds, {"absolute path"})                   # never suppressed
 
     def test_preprocessor_words_are_not_names(self):
-        """libopus: a Python variable 'endif' was renamed, and every C '#endif' counted as a leak."""
+        """An audio codec: a Python variable 'endif' was renamed, and every C '#endif' counted as a leak."""
         orig, _ = self.project({"parse.py": "def scan(lines):\n    endif = [l for l in lines if l]\n    return endif\n",
                                 "a.c": '#include "config.h"\n#ifdef X\nint a(void) { return 1; }\n#endif\n'}, {})
         rep = Project(orig).check(compile_check=False)
         self.assertFalse([l for l in rep.leaks if "endif" in l or ": config" in l], rep.leaks)
 
     def test_build_language_words_not_renamed(self):
-        """libopus: CMake 'endif()' became 'v_0056()' because a Python variable is called 'endif'."""
+        """An audio codec: CMake 'endif()' became 'v_0056()' because a Python variable is called 'endif'."""
         orig, twin = self.project({
             "parse.py": "def scan(lines):\n    endif = [l for l in lines if l]\n    option = 1\n    return endif, option\n",
             "a.c": "#define USE_FAST 1\nint a(void) { return USE_FAST; }\n",
@@ -149,7 +151,7 @@ class LeakReportTests(Base):
 
 
 class SuggestTests(Base):
-    """Item 3: ranked candidates, one line per table, secret_files / secret_functions."""
+    """Ranked candidates, one line per table, secret_files / secret_functions."""
 
     C = ("static const float coef[12] = {0.1f, 0.22f, 0.37f, 0.41f, 0.5f, 0.63f, 0.71f, 0.85f, 0.9f, 0.93f, "
          "0.97f, 0.99f};\n\nint gate(float x)\n{\n    float g = x * 0.12345f;\n    if (x > 0.731f) return 1;\n"
@@ -196,7 +198,7 @@ class SuggestTests(Base):
 
 
 class LargeIdTests(Base):
-    """curl: more than 9,999 comments; placeholders cmt_10000 and up were not restored (round trip failed
+    """A large C project: more than 9,999 comments; placeholders cmt_10000 and up were not restored (round trip failed
     for 634 files, and an import would have written the placeholders into the original)."""
 
     def test_ids_past_9999(self):
@@ -225,7 +227,7 @@ class LargeIdTests(Base):
 
 
 class HiddenStringShapeTests(Base):
-    """strings: hide on librosa / libopus: docstrings with quotes in braces, f"{{ url }}", nested fields."""
+    """strings: hide on an audio library and an audio codec: docstrings with quotes in braces, f"{{ url }}", nested fields."""
 
     SRC = ('def connect(header, widths, rows, name, n):\n'
            '    """Connect to {"xlim_changed", "ylim_changed"} events."""\n'
@@ -250,7 +252,7 @@ class HiddenStringShapeTests(Base):
 
 
 class ImportedModuleKeyTests(Base):
-    """librosa: the dict key 'numpy' (version info) renamed 'import numpy as np' to 'import w_0027 as np'."""
+    """An audio library: the dict key 'numpy' (version info) renamed 'import numpy as np' to 'import w_0027 as np'."""
 
     def test_module_name_kept(self):
         src = ('import os.path\nimport numpy as np\n\n\ndef versions():\n'
@@ -262,7 +264,7 @@ class ImportedModuleKeyTests(Base):
         self.assertNotIn('"mine"', text)                                   # the project's own key: aliased
 
     def test_dotted_module_string_renamed_not_hidden(self):
-        """librosa: importlib.resources.files("librosa.util.example_data") was hidden as "str_1444"."""
+        """An audio library: importlib.resources.files("audiolib.util.example_data") was hidden as "str_1444"."""
         files = {"pkg/__init__.py": "", "pkg/data/__init__.py": "",
                  "pkg/loader.py": ('import importlib.resources\n\n\ndef registry():\n'
                                    '    return importlib.resources.files("pkg.data").joinpath("Registry of examples")\n')}
@@ -291,7 +293,7 @@ class ImportedModuleKeyTests(Base):
 
 
 class SmallItemTests(Base):
-    """Item 4: no SyntaxWarning from project Python files; missing headers listed in .doppel/missing.txt."""
+    """No SyntaxWarning from project Python files; missing headers listed in .doppel/missing.txt."""
 
     def test_no_syntax_warning(self):
         src = 'import re\nPAT = "' + chr(92) + 'm+"\n'

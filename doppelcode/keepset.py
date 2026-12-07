@@ -76,16 +76,27 @@ wcslen wcscpy wcscmp wprintf fwprintf swprintf
 """.split())
 
 # Words used as generated-name prefixes must never collide with these.
-# GCC / Clang format archetypes in __attribute__((format(gnu_printf, 1, 2))) (0.7.0b10: curl's twin renamed
+# Compiler format archetypes in __attribute__((format(gnu_printf, 1, 2))) (0.7.0b10: a large C project's twin renamed
 # gnu_printf, and the compiler no longer checked its printf-style functions)
 FORMAT_ARCHETYPES = frozenset("printf scanf strftime strfmon gnu_printf gnu_scanf gnu_strftime ms_printf ms_scanf "
                               "ms_strftime NSString CFString".split())
-# GCC / Clang attribute names (0.7.0b11): in __attribute__((format(printf, 1, 2))) or ((unused)) they are the
+# Compiler attribute names (0.7.0b11): in __attribute__((format(printf, 1, 2))) or ((unused)) they are the
 # compiler's words; a twin that renamed 'format' lost the attribute (only when no harvested header knew it)
 ATTRIBUTE_NAMES = frozenset("format format_arg noreturn unused used aligned packed deprecated visibility weak section "
                             "always_inline noinline cold hot nonnull returns_nonnull warn_unused_result sentinel "
                             "constructor destructor may_alias fallthrough nonstring access alloc_size".split())
 ALWAYS_KEEP = C_KEYWORDS | C_STDLIB | FORMAT_ARCHETYPES | ATTRIBUTE_NAMES
+
+# common type and keyword names a compiler provides itself, with no header a project ships
+# (fixed-point and half-precision types, character and floating types of newer standards). Unlike ALWAYS_KEEP they
+# are kept only when the project never declares the name, so a project variable called 'accum' is still renamed.
+# Reserved spellings (__x, _X: _Fract, _Accum, _Sat, _Float16) are kept by is_reserved already. A project's own
+# list goes into "compiler_names" in its config (doppel compiler-names add).
+COMPILER_PROVIDED = frozenset("""
+fract accum sat
+char8_t char16_t char32_t float_t double_t mbstate_t fenv_t fexcept_t imaxdiv_t wctrans_t
+float16_t float32_t float64_t float128_t bfloat16_t
+""".split())
 
 
 def is_reserved(name: str) -> bool:

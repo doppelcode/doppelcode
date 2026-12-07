@@ -165,7 +165,7 @@ PS1_PATHS = '$Sdk = "D:\\Work Area\\jdoe\\sdk"\n$Fmt = "%s://"\n'
 
 
 class AbsolutePathTests(unittest.TestCase):
-    """A4: absolute paths in build and script files never reach the twin, whatever the user name: quoted paths
+    """Absolute paths in build and script files never reach the twin, whatever the user name: quoted paths
     with spaces and paths right after -I / -L are hidden whole; check flags any that still reach the twin."""
 
     def setUp(self):
@@ -209,7 +209,7 @@ class AbsolutePathTests(unittest.TestCase):
 
 
 class TwinRootTests(unittest.TestCase):
-    """A6: twin_root puts new twins in a neutral folder; check hints when the twin's path holds a sensitive term or
+    """twin_root puts new twins in a neutral folder; check hints when the twin's path holds a sensitive term or
     a part of the project name (the agent sees that path)."""
 
     def setUp(self):
@@ -253,7 +253,7 @@ class TwinRootTests(unittest.TestCase):
         self.assertEqual(p.check(compile_check=False).twin_path_words, [])
 
     def test_init_prints_the_twin_root_tip_until_one_is_set(self):
-        """3a (Eli, 1 Dec): a tip line only; no question, no change of the default."""
+        """A tip line only; no question, no change of the default."""
         import io
         from contextlib import redirect_stdout
         from unittest import mock
@@ -283,7 +283,7 @@ class TwinRootTests(unittest.TestCase):
 
 
 class AttributeNameTests(unittest.TestCase):
-    """GCC / Clang attribute names stay: 'format' in __attribute__((format(printf, 1, 2))) was renamed when no
+    """Compiler attribute names stay: 'format' in __attribute__((format(printf, 1, 2))) was renamed when no
     harvested header made it a known name."""
 
     def test_attribute_names_kept(self):
@@ -309,7 +309,7 @@ class AttributeNameTests(unittest.TestCase):
 
 
 class IgnoredFileNameTests(unittest.TestCase):
-    """A5: after a header is added to ignore, translate neither maps its names nor shows them in notes; the vault
+    """After a header is added to ignore, translate neither maps its names nor shows them in notes; the vault
     keeps them (import of older twins)."""
 
     def test_names_only_in_an_ignored_file(self):

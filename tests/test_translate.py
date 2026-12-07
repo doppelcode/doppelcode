@@ -25,8 +25,6 @@ from doppelcode.project import Project  # noqa: E402
 from doppelcode.prompt import PromptTranslator, looks_like_identifier  # noqa: E402
 
 SAMPLES = ROOT / "samples"
-# a copy of the AudioSequence pilot project (C), for the end-to-end check; skipped when not set
-AUDIO_C = Path(os.environ.get("DOPPEL_AUDIO_C_SAMPLE") or "-")
 
 RATE_C = """#define SAMPLE_RATE_HZ 48000
 static int sample_rate;
@@ -309,7 +307,7 @@ class CliTests(Base):
 
 
 class StreamTests(Base):
-    """translate --to-original --stream: the filter the VS Code extension puts behind a running agent."""
+    """translate --to-original --stream: the filter the editor extension puts behind a running agent."""
 
     run_cli = CliTests.run_cli
 
@@ -418,18 +416,6 @@ class ShapeTests(unittest.TestCase):
             self.assertTrue(looks_like_identifier(yes), yes)
         for no in ("rate", "Falcon", "AES", "ok", "e.g", "iPhone"[:0] or "x"):
             self.assertFalse(looks_like_identifier(no), no)
-
-
-@unittest.skipUnless(AUDIO_C.is_dir(), "set DOPPEL_AUDIO_C_SAMPLE to the AudioSequence (C) folder")
-class AudioSequenceEndToEnd(Base):
-    def test_request_and_reply(self):
-        p = self.project(AUDIO_C)
-        pt = self.translator(p)
-        w = p.vault.words
-        res = pt.to_twin("Fix the check of MAX_STRING_SIZE in main")
-        self.assertEqual(res.text, f"Fix the check of {w['MAX_STRING_SIZE']} in main")
-        back = pt.to_original(f"The bug is in {w['ReadFile2Arr']}: fseek has its arguments swapped.")
-        self.assertIn("ReadFile2Arr", back.text)
 
 
 if __name__ == "__main__":

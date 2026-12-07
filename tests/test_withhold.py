@@ -88,6 +88,14 @@ class PythonWithholdTests(Base):
         self.assertRegex(text, r'def fn_\d{4}\(self, v_\d{4}\):\n        raise NotImplementedError\('
                                r'"doppel: body withheld \(B_0001\)"\)\n')
         self.assertIn("body withheld", (twin / "AGENTS.md").read_text(encoding="utf-8"))
+        # the agent answers in the request's language (the extension adds a line to the request
+        # only while the twin's notes lack this sentence)
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            notes = (twin / name).read_text(encoding="utf-8")
+            self.assertIn("Answer in the language of the request", notes)
+            # a fixed line for a change inside a withheld function; no remarks on names
+            self.assertIn("CHANGE REQUEST B_NNNN: <what to change>", notes)
+            self.assertIn("Never comment on identifier names being placeholders, renamed or meaningless", notes)
         rep = Project(orig).check(compile_check=True)
         self.assertEqual(rep.roundtrip_failures, [])
         self.assertEqual(rep.leaks, [])
@@ -192,7 +200,7 @@ class PythonWithholdTests(Base):
 class StubTests(unittest.TestCase):
     def test_return_types(self):
         cases = {
-            "float goertzel(const float* s, int n) {": "float",
+            "float kestrel(const float* s, int n) {": "float",
             "static inline uint8_t xtime(uint8_t v) {": "uint8_t",
             "const char *name_of(int i) {": "const char *",
             "struct point mid(struct point a) {": "struct point",
@@ -260,14 +268,14 @@ class CWithholdTests(Base):
         if not cc:
             self.skipTest("no C compiler")
         src = ('#include <stdint.h>\n\ntypedef struct { float re, im; } cplx;\n\n'
-               'float goertzel(const float *s, int n, double f) {\n    float a = 0;\n'
+               'float kestrel(const float *s, int n, double f) {\n    float a = 0;\n'
                '    for (int i = 0; i < n; i++) a += s[i] * (float)f;\n    return a;\n}\n\n'
                'static uint8_t xtime(uint8_t v) { return (uint8_t)((v << 1) ^ ((v & 0x80) ? 0x1b : 0)); }\n\n'
                'const char *name_of(int i) { return i ? "one" : "zero"; }\n\n'
                'cplx mul(cplx a, cplx b) { cplx r = {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re}; '
-               'return r; }\n\nvoid run(float *s) { s[0] = goertzel(s, 1, 2.0) + xtime(3) + mul((cplx){1, 2}, '
+               'return r; }\n\nvoid run(float *s) { s[0] = kestrel(s, 1, 2.0) + xtime(3) + mul((cplx){1, 2}, '
                '(cplx){3, 4}).re + (name_of(1) != 0); }\n')
-        cfg = {"core_functions": [f"dsp.c::{n}" for n in ("goertzel", "xtime", "name_of", "mul", "run")]}
+        cfg = {"core_functions": [f"dsp.c::{n}" for n in ("kestrel", "xtime", "name_of", "mul", "run")]}
         orig, twin = self.project({"dsp.c": src}, cfg)
         text = next(twin.glob("*.c")).read_text(encoding="utf-8")
         self.assertEqual(text.count("doppel: body withheld"), 5)

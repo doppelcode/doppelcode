@@ -1,6 +1,6 @@
 """Common English words (0.7.0b7). A word of a real name that is also one of these ("block", "first", "rate") is
 shown by 'doppel translate' as information, not as a warning: it is in almost every request anyway, so it tells the
-AI little about the project. A word that is not here ("falcon", "goertzel") stays a warning, and so does a phrase
+AI little about the project. A word that is not here ("falcon", "kestrel") stays a warning, and so does a phrase
 that spells out a real name ("sample rate"), whatever its words."""
 
 from __future__ import annotations

@@ -15,7 +15,7 @@ _NAME_LIST_RE = re.compile(r"\s*[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+\s*")
 _DOTTED_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 # 0.7.0b12: a Python named %-specifier ("%(rate)d"); its key names a dict key, a keyword argument or a local
 _NAMED_SPEC_RE = re.compile(r"(?<!%)(%\()([A-Za-z_]\w*)(?=\)[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[diouxXeEfFgGcrsa])")
-COINED_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]+_\d{4,})(?!\d)")
+COINED_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]+_(?:\d{1,3}_)?\d{4,})(?!\d)")
 # Hidden comments: the twin holds "// cmt_0007" or "/* cmt_0007 */"; the vault holds the text.
 _FIELD_IDENT_RE = re.compile(r"(?<![\w$])[A-Za-z_]\w*")
 
@@ -98,9 +98,9 @@ _BY_NAME_FIRST = {"attrgetter", "methodcaller", "GetMethod", "GetProperty", "Get
 
 COMMENT_PREFIX = "cmt_"
 STRING_PREFIX = "str_"
-STRING_ID_RE = re.compile(r"(?<![A-Za-z0-9_])str_\d{4,}(?!\d)")
-COMMENT_ID_RE = re.compile(r"(?<![A-Za-z0-9_])cmt_\d{4,}(?!\d)")
-PLACEHOLDER_RE = re.compile(r"//\s*(cmt_\d{4,})\s*|/\*\s*(cmt_\d{4,})\s*\*/|#\s*(cmt_\d{4,})\s*")
+STRING_ID_RE = re.compile(r"(?<![A-Za-z0-9_])str_(?:\d{1,3}_)?\d{4,}(?!\d)")
+COMMENT_ID_RE = re.compile(r"(?<![A-Za-z0-9_])cmt_(?:\d{1,3}_)?\d{4,}(?!\d)")
+PLACEHOLDER_RE = re.compile(r"//\s*(cmt_(?:\d{1,3}_)?\d{4,})\s*|/\*\s*(cmt_(?:\d{1,3}_)?\d{4,})\s*\*/|#\s*(cmt_(?:\d{1,3}_)?\d{4,})\s*")
 
 
 def comment_placeholder(cid: str, original: str) -> str:
@@ -126,9 +126,9 @@ def comment_placeholder(cid: str, original: str) -> str:
 
 OUTPUT_C = frozenset({"printf", "fprintf", "puts", "fputs", "perror"})
 OUTPUT_PY_LOG = frozenset({"debug", "info", "warning", "warn", "error", "critical", "exception", "log"})
-_BUILD_PLACEHOLDER_RE = re.compile(r"(#|::|(?<!\w)(?i:rem)|(?<!\w)dnl)[ \t]*(cmt_\d{4,})(?!\d)")
-_BLOCK_PLACEHOLDER_RE = re.compile(r"<#[ \t]*(cmt_\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*#>")
-_HTML_PLACEHOLDER_RE = re.compile(r"<!--[ \t]*(cmt_\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*-->")
+_BUILD_PLACEHOLDER_RE = re.compile(r"(#|::|(?<!\w)(?i:rem)|(?<!\w)dnl)[ \t]*(cmt_(?:\d{1,3}_)?\d{4,})(?!\d)")
+_BLOCK_PLACEHOLDER_RE = re.compile(r"<#[ \t]*(cmt_(?:\d{1,3}_)?\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*#>")
+_HTML_PLACEHOLDER_RE = re.compile(r"<!--[ \t]*(cmt_(?:\d{1,3}_)?\d{4,})(?!\d)[ \t]*(?:\r?\n[ \t]*)*-->")
 _PART_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 # Parts too common in code to say anything about a project.
 _COMMON_PARTS = {
@@ -150,7 +150,7 @@ _COMMON_PARTS = {
 
 
 # Build files (CMakeLists.txt, *.cmake, Makefile, *.mk): the build language's own words are never renamed,
-# even when a project identifier has the same spelling (libopus: a Python variable 'endif' turned every CMake
+# even when a project identifier has the same spelling (an audio codec: a Python variable 'endif' turned every CMake
 # 'endif()' into 'v_0056()'). Commands are the words written as 'name(' at the start of a statement.
 BUILD_KEYWORDS = {
     "if", "else", "elseif", "endif", "foreach", "endforeach", "while", "endwhile", "function", "endfunction",
@@ -159,13 +159,13 @@ BUILD_KEYWORDS = {
     "vpath", "sinclude", "private", "undefine",
 }
 # a command starts a statement: 'if(', 'string(' at the start of a line (or after ';'); a 'NAME(' inside a
-# quoted regex is not one (curl: "#define LIBCURL_VERSION( |_NUM )")
+# quoted regex is not one (a large C project: "#define LIB_VERSION( |_NUM )")
 _BUILD_CMD_RE = re.compile(r"(?:^|;)[ \t]*([A-Za-z_]\w*)(?=[ \t]*\()", re.M)
 
 
 # -DNAME / -UNAME in build files (compiler flags): NAME is the code's macro, renamed with it
-# A file name in a build file (configure.ac, opus.pc.in, include/curl/curlver.h): translated as a path, like
-# the file is named in the twin - not word by word (libopus: configure.ac became file_0165.ac)
+# A file name in a build file (configure.ac, codec.pc.in, include/lib/libver.h): translated as a path, like
+# the file is named in the twin - not word by word (an audio codec: configure.ac became file_0165.ac)
 _DFLAG_RE = re.compile(r"(?<![\w-])-[DU](?P<d>[A-Za-z_]\w*)|\w+")
 _BUILD_EXTS = ("c|cc|cpp|cxx|h|hh|hpp|hxx|in|am|ac|mk|cmake|txt|py|pc|def|rc|s|S|asm|json|ld|map|inc|m4|sh|bat|"
                "ps1|toml|cfg|ini|yml|yaml")
@@ -217,7 +217,7 @@ def build_comment_start(line: str) -> int:
 def build_comment_scan(line: str, quote: str = "", quotes: str = "\"'") -> tuple[int, str]:
     """(index of the '#' comment or -1, the quote still open at the end of the line). ``quote``: a string
     opened on an earlier line - CMake strings span lines, and '#include <x.h>' inside one is not a comment
-    (curl CMake/OtherTests.cmake). CMake quotes only with '"'."""
+    (a large C project's CMake/OtherTests.cmake). CMake quotes only with '"'."""
     for i, ch in enumerate(line):
         if quote:
             if ch == quote and (i == 0 or line[i - 1] != "\\"):
@@ -284,7 +284,7 @@ class Translator:
         return tr
 
     coined = False  # reverse only: also restore generated names inside longer words and hidden comments
-    # b12 (A3): hide the string literals that are arguments of output-only calls even when strings are scrubbed or
+    # hide the string literals that are arguments of output-only calls even when strings are scrubbed or
     # kept (hide_output_strings): they only reach the screen, so hiding them does not change what the program does
     hide_output = False
     output_functions: frozenset[str] = frozenset()      # the project's own log macros (output_functions)
@@ -313,7 +313,7 @@ class Translator:
             words = self.words
             return COINED_RE.sub(lambda m: words.get(m.group(1), m.group(1)), w)
         if w.endswith("_CODE") and w[:-5] in self.words:
-            # CMake check_type_size(T SIZEOF_X) also sets SIZEOF_X_CODE, which config templates use (curl)
+            # CMake check_type_size(T SIZEOF_X) also sets SIZEOF_X_CODE, which config templates use (a large C project)
             return self.words[w[:-5]] + "_CODE"
         return w
 
@@ -350,7 +350,7 @@ class Translator:
             s = sub_text_numbers(s, lambda m: self._secret_num(m.group(0)))
         keep = build_language_words(s, cmake)
         # A command the project defines itself (CMake function() / macro()) whose name build_names "rename"
-        # gave a w_ alias: renamed at its calls too, as at its definition (0.7.0b10, libopus:
+        # gave a w_ alias: renamed at its calls too, as at its definition (0.7.0b10, an audio codec:
         # opus_supports_cpu_detection(...) stayed while function(w_0423 ...) was renamed)
         own_cmds = {m.start(1) for m in _BUILD_CMD_RE.finditer(s)       # forward: name -> w_; back: w_ -> name
                     if self.words.get(m.group(1), "").startswith("w_")
@@ -426,8 +426,8 @@ class Translator:
     library_keys: set[str] = frozenset()       # Python keys of library dicts: hide mode leaves them as they are
     # names of the project's files (first part) and folders: in build files they name files, not identifiers
     path_words: set[str] = frozenset()
-    copied_names: set[str] = frozenset()      # names of the files the twin carries (configure.ac, opus.pc.in)
-    # build-file names that stay: CMake target names when file names are kept (libopus.a, not libv_5840.a)
+    copied_names: set[str] = frozenset()      # names of the files the twin carries (configure.ac, codec.pc.in)
+    # build-file names that stay: CMake target names when file names are kept (libcodec.a, not libv_5840.a)
     build_keep: set[str] = frozenset()
 
     def _secret_num(self, text: str):
@@ -457,7 +457,7 @@ class Translator:
         """``secrets``: offset of a secret literal (or table) in ``src`` -> (end offset, K_ alias)."""
         out: list[str] = []
         stack: list[str] = []          # label of each open ( or [ : callee name, "__all__", "[index"
-        methods: list[bool] = []       # b12 (A3): per open ( or [ : called as a method (x.info(...))
+        methods: list[bool] = []       # per open ( or [ : called as a method (x.info(...))
         prev: list[str] = ["", ""]     # last two significant token texts
         toks = lexer.tokenize(src, lang)
         pos, skip_to = 0, -1
@@ -601,7 +601,7 @@ class Translator:
             # ... and "A4, tuning" names parameters (pytest.mark.parametrize, namedtuple)
             # "fn_name" names a renamed identifier (getattr(o, "x"), __all__, nameof), and
             # "pkg.util.data" a module (importlib.resources.files, import_module): rename it the same way
-            # instead of hiding it, so the code keeps working (librosa twin).
+            # instead of hiding it, so the code keeps working (an audio library's twin).
             return self.text(text)
         if self._string_ids is None:
             self._string_ids = {orig: sid for sid, orig in self.string_store.items()}
@@ -640,7 +640,7 @@ class Translator:
 
     def _scrub_string(self, code: str, token: str) -> str:
         """strings "scrub": names replaced, but a word that is only a data-file or folder name stays unless
-        the string is a path to it - curl's test server sent "dir_0007/1.1" instead of "HTTP/1.1", and
+        the string is a path to it - a large C project's test server sent "dir_0007/1.1" instead of "HTTP/1.1", and
         b'verifiedserver' became b'file_0117' (behaviour changed)."""
         if strhide.is_path_literal(token) and self._names_project_path(token):
             return self.text(code)
@@ -662,7 +662,7 @@ class Translator:
         last = parts[-1]
         stem = last.rsplit(".", 1)[0] if "." in last[1:] else last
         alias = self.words.get(stem, "")
-        # 0.7.0b10: also a file the twin carries under its own name (rename_files off): curl's
+        # 0.7.0b10: also a file the twin carries under its own name (rename_files off): a large C project's
         # docs/examples/multi-formadd.c names itself, "multi-formadd.c" became "v_0028-fn_1653.c" and did not
         # come back (the reverse reads it as a path)
         return (stem in self.stems or last in self.dirs or last in self.copied_names

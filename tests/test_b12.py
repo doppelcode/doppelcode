@@ -189,8 +189,12 @@ class NamedFormatKeys(unittest.TestCase):
 
     def test_keys_only_before_the_percent_operator(self):
         Project(self.p, self.twin).export()
-        text = (self.twin / Project(self.p).vault.baseline["meter.py"]["twin"]).read_text()
-        self.assertIn('{"rate": rate', text)                  # the key literal is a name, not hidden text
+        p = Project(self.p)
+        text = (self.twin / p.vault.baseline["meter.py"]["twin"]).read_text()
+        # the key literal is a name, not hidden text. dict(rate=rate) on the same line makes "rate"
+        # a dict key, so key and keyword get the same alias (before, the keyword kept "rate" readable)
+        alias = p.vault.words["rate"]
+        self.assertIn(f'{{"{alias}": {alias}', text)
         self.assertNotIn('"Rate', text)                         # the format's words are still hidden
 
 
@@ -231,7 +235,7 @@ Text.
 
 
 class MoreCommentKinds(unittest.TestCase):
-    """Decision 4a: '#' comments in TOML, pip requirement files and configure.ac (also 'dnl')."""
+    """'#' comments in TOML, pip requirement files and configure.ac (also 'dnl')."""
 
     def test_kinds(self):
         self.assertEqual(script_kind("REUSE.toml", ""), "toml")
@@ -281,7 +285,7 @@ class MoreCommentKinds(unittest.TestCase):
 
 
 class FrontMatterAuthors(unittest.TestCase):
-    """Decision 3a: 'c: Copyright (C) ...' in Markdown front matter counts as an author line; the twin keeps it."""
+    """'c: Copyright (C) ...' in Markdown front matter counts as an author line; the twin keeps it."""
 
     def test_counted_by_check(self):
         tmp = Path(tempfile.mkdtemp())

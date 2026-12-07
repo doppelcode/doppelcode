@@ -1,5 +1,4 @@
-"""DoppelCode 0.7.0b12, night of 3 Dec, Part 1: where the twin goes (L1-L3), files that leave or join the twin (L4,
-L11) and config backups (L5). Every test works on a scratch copy of the Falcon sample (samples/aes_project) in a
+"""Where the twin goes, files that leave or join the twin, and config backups. Every test works on a scratch copy of the Falcon sample (samples/aes_project) in a
 temporary folder; the per-user backup folder is a temporary folder too (DOPPELCODE_HOME)."""
 
 from __future__ import annotations
@@ -58,7 +57,7 @@ class NightBase(unittest.TestCase):
 
 
 class TwinLocation(NightBase):
-    """L1, L2: the config decides where the twin goes, also after an earlier export; a missing folder is created;
+    """The config decides where the twin goes, also after an earlier export; a missing folder is created;
     a folder that cannot be created stops the export, with no fallback."""
 
     def test_twin_root_set_after_first_export_wins(self):
@@ -195,7 +194,7 @@ class NullTextAndInsideProject(NightBase):
 
 
 class FreshTwin(NightBase):
-    """L3: a deleted or moved twin gets a fresh twin; only real changes the AI made in an existing twin refuse."""
+    """A deleted or moved twin gets a fresh twin; only real changes the AI made in an existing twin refuse."""
 
     def test_deleted_twin_folder_exports_again(self):
         rep = Project(self.proj).export()
@@ -236,7 +235,7 @@ class FreshTwin(NightBase):
 
 
 class TwinContents(NightBase):
-    """L4, L11: files that leave the twin are removed and listed; files new to the twin are listed."""
+    """Files that leave the twin are removed and listed; files new to the twin are listed."""
 
     def test_ignored_file_removed_and_listed(self):
         rep = Project(self.proj).export()
@@ -290,7 +289,7 @@ class TwinContents(NightBase):
 
 
 class ConfigBackup(NightBase):
-    """L5: config.json.bak on every change; init warns and offers the previous config."""
+    """config.json.bak on every change; init warns and offers the previous config."""
 
     def test_set_config_value_keeps_bak(self):
         self.cfg(sensitive_terms=["Kestrelwood"])
@@ -317,10 +316,12 @@ class ConfigBackup(NightBase):
         self.assertEqual(cfg["sensitive_terms"], ["Kestrelwood"])
         self.assertEqual(cfg["ignore"], ["Makefile"])
 
-    def test_init_without_backup_still_warns(self):
+    def test_init_without_backup_says_nothing_about_defaults(self):
+        # the warning only when an earlier config existed; without a backup there is none to
+        # lose, and a first init said "back to defaults" to everyone
         code, out = self.run_cli("init", str(self.proj))
         self.assertEqual(code, 0)
-        self.assertIn("back to defaults", out)
+        self.assertNotIn("back to defaults", out)
         self.assertNotIn("--restore", out)
 
     def test_doppel_bak_folder_is_found_and_never_exported(self):

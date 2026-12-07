@@ -26,8 +26,8 @@ from .vault import KIND_PREFIX, OPAQUE_PREFIX
 
 _PREFIXES = sorted({p.rstrip("_") for p in KIND_PREFIX.values()} | {OPAQUE_PREFIX.rstrip("_")}, key=len,
                    reverse=True)
-ALIAS_RE = re.compile(r"(?:%s)_\d{4,}" % "|".join(_PREFIXES))
-STRING_ID_BODY_RE = re.compile(r"str_\d{4,}")
+ALIAS_RE = re.compile(r"(?:%s)_(?:\d{1,3}_)?\d{4,}" % "|".join(_PREFIXES))
+STRING_ID_BODY_RE = re.compile(r"str_(?:\d{1,3}_)?\d{4,}")
 KIND_OF_PREFIX = {p.rstrip("_"): k for k, p in KIND_PREFIX.items()}
 
 _SKIP = (lexer.WS, lexer.NEWLINE, lexer.COMMENT)
@@ -252,7 +252,7 @@ def known_members(texts) -> set[str]:
 
 def reused_in_new_functions(rel: str, old: str | None, new: str, lang: str, aliases: dict[str, str]) -> list[str]:
     """Warnings (not blocking): a new Python function binds an existing alias as a parameter or local
-    (pilot round 2: analyze_file used v_0005 = 'features' for its own local). It imports fine - the
+    (for example, a function used v_0005 = 'features' for its own local). It imports fine - the
     name comes back as the old meaning - but that may not be what the AI meant."""
     if lang != "python":
         return []

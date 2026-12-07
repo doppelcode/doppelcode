@@ -1,4 +1,4 @@
-"""DoppelCode (then cobf) 0.6.4: twins build with the project's own build system (Build_and_Release_Prep_Request, part A)."""
+"""Twins build with the project's own build system."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ C_SRC = '#include "config.h"\n#define USE_FAST 1\n#define MATCH 3\nint fast_gain
 
 
 class TemplateFileTests(Base):
-    """A1: build templates and packaging files are in the twin, names translated, restored, leak-scanned."""
+    """Build templates and packaging files are in the twin, names translated, restored, leak-scanned."""
 
     def test_templates_and_packaging(self):
         files = {"gain.c": C_SRC,
@@ -68,7 +68,7 @@ class TemplateFileTests(Base):
 
 
 class CMakeKeywordTests(Base):
-    """A2: CMake's own words are never renamed; -DNAME / -UNAME rename NAME like the code."""
+    """CMake's own words are never renamed; -DNAME / -UNAME rename NAME like the code."""
 
     def test_keywords_and_defines(self):
         cmake = ("cmake_minimum_required(VERSION 3.10)\nproject(gain C)\n"
@@ -88,7 +88,7 @@ class CMakeKeywordTests(Base):
 
 
 class ScrubStringTests(Base):
-    """A3: strings "scrub" does not rename a word that only matches a file or folder name."""
+    """Strings "scrub" does not rename a word that only matches a file or folder name."""
 
     def test_protocol_strings_unchanged(self):
         files = {"server.py": ('import os\n\n\ndef reply():\n    open(os.path.join("HTTP", "verifiedserver.dat"))\n'
@@ -107,7 +107,7 @@ class ScrubStringTests(Base):
 
 
 class TokenPastingTests(Base):
-    """A4: names built with ## get the pasted aliases, so the twin compiles."""
+    """Names built with ## get the pasted aliases, so the twin compiles."""
 
     SRC = ("#include <stddef.h>\n#define TABLE(stem) { mixer_ ## stem ## _gain, sizeof(mixer_ ## stem ## _data) }\n"
            "#define FAST(name) name ## _fast\nstatic const int mixer_foa_gain = 3;\n"
@@ -125,7 +125,7 @@ class TokenPastingTests(Base):
 
 
 class ComputedPathTests(Base):
-    """A5: check warns about ${VAR}.c in build files; rename_files: false keeps file names."""
+    """Check warns about ${VAR}.c in build files; rename_files: false keeps file names."""
 
     FILES = {"vla.c": "int vla_ok(int n) { int a[n]; return sizeof a; }\n",
              "CMakeLists.txt": "set(FEATURE vla)\ntry_compile(R ${CMAKE_BINARY_DIR} ${CMAKE_CURRENT_LIST_DIR}/${FEATURE}.c)\n"}
@@ -143,7 +143,7 @@ class ComputedPathTests(Base):
 
 
 class PackageResourceTests(Base):
-    """A6: non-code files inside Python packages are copied where the package goes (data_files: copy)."""
+    """Non-code files inside Python packages are copied where the package goes (data_files: copy)."""
 
     def test_resource_copied(self):
         files = {"tones/__init__.py": "", "tones/intervals.py": (
@@ -160,7 +160,7 @@ class PackageResourceTests(Base):
 
 
 class BuildFileShapeTests(Base):
-    """Found while building the libopus / curl / librosa twins with their own build systems."""
+    """Found while building the audio codec, large C project and audio library twins with their own build systems."""
 
     def test_build_files_keep_their_tool_words(self):
         cmake = ('add_subdirectory(cmdline-opts)\nset(_c "\n  #include <stdio.h>\n  int main(void) { return 0; }")\n'
@@ -190,7 +190,7 @@ class BuildFileShapeTests(Base):
 
 
 class HiddenStringExceptionTests(Base):
-    """strings: hide keeps what tools read back: version strings (curl CMake reads LIBCURL_VERSION from the
+    """strings: hide keeps what tools read back: version strings (a large C project's CMake reads LIB_VERSION from the
     header) and lists of names (pytest.mark.parametrize("A4,tuning", ...), namedtuple fields)."""
 
     def test_versions_and_name_lists(self):
@@ -210,7 +210,7 @@ class HiddenStringExceptionTests(Base):
 
 
 class FormatPathTests(Base):
-    """A7: "%s://" is not an absolute path."""
+    """The text "%s://" is not an absolute path."""
 
     def test_no_false_path(self):
         orig, _ = self.project({"u.c": '#include <stdio.h>\nvoid url(const char *s) { printf("%s://host\\n", s); }\n'},

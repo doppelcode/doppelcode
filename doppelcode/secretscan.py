@@ -1,11 +1,17 @@
-"""Secret patterns (b12, A2): credentials that must never reach an AI, found by their format.
+"""Secret patterns: credentials that must never reach an AI, found by their format.
 
 Leaks (check fails; translate --to-twin warns, so the request is not sent without a second click):
   provider API key formats   sk-..., sk-ant-..., sk_live_..., AKIA... (cloud access key id), ghp_..., github_pat_...,
                              xox?-... (chat workspace tokens)
-  PEM private key blocks     -----BEGIN ... PRIVATE KEY-----
+                             also AIza..., glpat-..., hf_..., npm_..., rk_live_...
+  PEM private key blocks     -----BEGIN ... PRIVATE KEY----- (and ... PRIVATE KEY BLOCK-----)
   JWTs                       three base64url parts, the first starting with eyJ
   connection strings         scheme://user:password@host (not a placeholder such as ${PASS}, <pass>, *** or %s)
+Warnings (looser forms, so check names file and line but does not fail and export goes on; translate
+warns as for a leak):
+  key=value strings          Server=...;Password=...; (a password on a line that also names a server, host, user or
+                             database) and AccountKey=<base64>
+  bearer tokens              "Bearer <token>" with 20 characters or more, at least one a digit
 Hints (reported, check does not fail): a high-entropy value assigned to a name such as password, secret, token,
 api_key.
 
@@ -22,14 +28,25 @@ from dataclasses import dataclass
 _KEY_RES = [
     ("API key", re.compile(r"(?<![\w-])sk-ant-[A-Za-z0-9_-]{20,}")),
     ("API key", re.compile(r"(?<![\w-])sk-(?!ant-)[A-Za-z0-9_-]{20,}")),
-    ("API key", re.compile(r"(?<![\w-])sk_live_[A-Za-z0-9]{16,}")),
+    ("API key", re.compile(r"(?<![\w-])[sr]k_live_[A-Za-z0-9]{16,}")),
+    ("API key", re.compile(r"(?<![\w-])AIza[0-9A-Za-z_-]{35}(?![\w-])")),
+    ("access token", re.compile(r"(?<![\w-])glpat-[A-Za-z0-9_-]{20,}")),
+    ("access token", re.compile(r"(?<![\w-])hf_[A-Za-z0-9]{30,}")),
+    ("access token", re.compile(r"(?<![\w-])npm_[A-Za-z0-9]{36}(?![\w-])")),
     ("access key id", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
     ("access token", re.compile(r"(?<![\w-])ghp_[A-Za-z0-9]{30,}")),
     ("access token", re.compile(r"(?<![\w-])github_pat_[A-Za-z0-9_]{22,}")),
     ("access token", re.compile(r"(?<![\w-])xox[abposr]-[A-Za-z0-9-]{10,}")),
     ("JWT", re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
 ]
-_PEM_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+_PEM_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
+# key=value connection strings. The password counts only on a line that also names a server, host,
+# user or database the same way, so "the Password= field" in prose is not one
+_KV_PW_RE = re.compile(r"(?i)(?<![\w])(?:password|pwd)=([^;\s\"'<>]+)")
+_KV_CONTEXT_RE = re.compile(r"(?i)(?<![\w])(?:server|host|data source|address|addr|uid|user id|user|username|"
+                            r"database|initial catalog|endpoint)\s*=")
+_ACCOUNT_KEY_RE = re.compile(r"(?i)(?<![\w])(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{40,}={0,2})")
+_BEARER_RE = re.compile(r"(?<![\w-])Bearer\s+([A-Za-z0-9._~+/-]{20,}=*)")
 _CONN_RE = re.compile(r"(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]{1,20}://([^\s/:@'\"<>]+):([^\s/@'\"]+)@[^\s/'\"]+")
 _PLACEHOLDER_RE = re.compile(r"^(?:\$\{?\w*\}?|<[^>]*>|\*+|x+|%\w|\{\w*\}|password|passwd|pass|pwd|secret|changeme|"
                              r"example|\.\.\.)$", re.I)
@@ -40,12 +57,13 @@ _ASSIGN_RE = re.compile(r"(?i)\b([\w.-]*(?:password|passwd|pwd|secret|token|api[
 @dataclass
 class SecretHit:
     kind: str           # "API key", "access key id", "access token", "JWT", "PEM private key", "connection string password",
-                        # or "possible secret" (a hint)
+                        # "account key", "bearer token", or "possible secret" (a hint)
     shown: str          # the masked value: first 4 characters + '****'
     start: int          # the value's span in the line or text
     end: int
     hint: bool = False  # True: report as a hint, not a leak
     raw: str = ""       # the value itself, only for leak_allow: never printed
+    warn: bool = False  # True: a looser form, reported as a warning: check and export do not fail on it
 
     def label(self) -> str:
         return f"{self.kind} {self.shown}"
@@ -86,6 +104,18 @@ def scan(text: str, allow: set[str] | frozenset[str] = frozenset()) -> list[Secr
         pw = m.group(2)
         if not _PLACEHOLDER_RE.match(pw):
             add(SecretHit("connection string password", mask(pw), m.start(2), m.end(2), raw=pw))
+    for m in _KV_PW_RE.finditer(text):
+        pw = m.group(1)
+        a, b = text.rfind("\n", 0, m.start()) + 1, text.find("\n", m.end())
+        line = text[a:] if b < 0 else text[a:b]
+        if not _PLACEHOLDER_RE.match(pw) and not pw.startswith(("$", "%", "{")) and _KV_CONTEXT_RE.search(line):
+            add(SecretHit("connection string password", mask(pw), m.start(1), m.end(1), raw=pw, warn=True))
+    for m in _ACCOUNT_KEY_RE.finditer(text):
+        add(SecretHit("account key", mask(m.group(1)), m.start(1), m.end(1), raw=m.group(1), warn=True))
+    for m in _BEARER_RE.finditer(text):
+        tok = m.group(1)
+        if re.search(r"\d", tok) and not _PLACEHOLDER_RE.match(tok):
+            add(SecretHit("bearer token", mask(tok), m.start(1), m.end(1), raw=tok, warn=True))
     for m in _ASSIGN_RE.finditer(text):
         value = m.group(2)
         if not _PLACEHOLDER_RE.match(value) and entropy(value) >= 3.5 and re.search(r"\d", value) \

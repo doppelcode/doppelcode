@@ -1,7 +1,7 @@
 # Security Policy
 
-**Version:** 1.1
-**Date:** 2026-12-04
+**Version:** 1.2
+**Date:** 2026-12-07
 **Scope:** How to report a leak or another security problem in DoppelCode privately, and which versions get fixes
 
 ---
@@ -27,7 +27,7 @@
 
 ## 2. Supported Versions
 
-Only the latest release gets security fixes. Users of 0.7.0b12 or older should upgrade to 0.7.0b13 or later.
+Only the latest release gets security fixes. Users of 0.7.0b13 or older should upgrade to 0.7.0b14 or later.
 
 ## 3. How to Report
 

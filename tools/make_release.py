@@ -8,8 +8,8 @@ caches), copies the rest to DIR (default: release/doppelcode-<version>, git-igno
 for names, paths, e-mail addresses and tokens that must not be published. Exit code 1 if anything is found.
 
 What stays out of the public release, and why:
-  pilot/             DeepSeek pilot material: copies of real projects, prompts and answers with local paths
-  WS/                local VS Code workspaces
+  pilot/             pilot material: copies of real projects, prompts and answers with local paths
+  WS/                local editor workspaces
   BigProjectsTests/  large-project test copies, twins, builds and virtual environments
   docs/              internal plans and handoffs, except the files in DOCS_PUBLIC (an allow-list: a file added
                      to docs/ later stays out until it is listed there)
@@ -17,7 +17,9 @@ What stays out of the public release, and why:
   build/, dist/, *.egg-info, __pycache__   packaging and cache output
   tools/ai_session_sim.py                  needs msgobf (the message tool), which the release does not contain
   tools/model_tests.py, tests/test_model_tests.py   the multi-model and token-cost test harness: runs on the
-                                           local libopus copy and vendor accounts (internal testing)
+                                           local copy of a large codec and on model accounts (internal testing)
+  tests/test_pilot_acceptance.py           acceptance runs on copies of the owner's pilot projects (names their
+                                           symbols and values)
 
 The private names to search for (people, companies, local drives) are read from --terms, a file kept outside
 the repository, so this script itself can be published.
@@ -39,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # docs (plans, handoffs, pricing), DoppelCode state (.doppel, the old .cobf) and twins, caches, packaging output
 EXCLUDE = ["pilot/*", "WS/*", "BigProjectsTests/*", "docs/*", "*/.doppel/*", ".doppel/*", "*/.cobf/*", ".cobf/*", "obf_*/*", "*/obf_*/*",
            "*__pycache__*", "*.pyc", "build/*", "dist/*", "*.egg-info/*", "release/*", "tools/ai_session_sim.py",
-           "tools/model_tests.py", "tests/test_model_tests.py"]
+           "tools/model_tests.py", "tests/test_model_tests.py", "tests/test_pilot_acceptance.py"]
 
 # The only files under docs/ that are released (the README shows them). Everything else in docs/ stays out, so
 # a file added there later cannot go public by accident: list it here on purpose.

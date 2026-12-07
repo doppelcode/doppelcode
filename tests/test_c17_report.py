@@ -1,5 +1,5 @@
-"""C17 (4 Dec): the exposure report counts every function once (functions = sent + withheld + not exported yet), and
-`secrets suggest --json` gives the candidates for the VS Code extension's checklist."""
+"""The exposure report counts every function once (functions = sent + withheld + not exported yet), and
+`secrets suggest --json` gives the candidates for the editor extension's checklist."""
 
 from __future__ import annotations
 

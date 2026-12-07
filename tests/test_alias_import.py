@@ -37,7 +37,7 @@ class AliasImportTests(unittest.TestCase):
         orig, twin = self.tmp / "aes_t2", self.tmp / "aes_t2_twin"
         shutil.copytree(src, orig)
         (orig / ".cobf" / "config.json").write_text(json.dumps(HIDE))       # pilot vaults were made by cobf
-        # b13: the pilot vault was made on another computer: its twin folder is this test's
+        # the pilot vault was made on another computer: its twin folder is this test's
         vf = orig / ".cobf" / "vault.json"
         v = json.loads(vf.read_text(encoding="utf-8"))
         v["twin"] = str(twin)
@@ -46,7 +46,7 @@ class AliasImportTests(unittest.TestCase):
         return orig, twin
 
     def apply_t2_answer(self, twin: Path) -> None:
-        """Paste the DeepSeek T2 slice answer the way a developer would: prototype into the header, body
+        """Paste a chat model's T2 slice answer the way a developer would: prototype into the header, body
         at the end of the library source (twin names: include/mod_0001.h, src/mod_0001.c)."""
         answer = (PILOT / "answers" / "T2_slice.txt").read_text(encoding="utf-8")
         proto, body = answer.split("\n\n", 1)

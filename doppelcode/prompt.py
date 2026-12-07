@@ -29,7 +29,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 
-from . import secretscan, strhide
+from . import languages, ledger, references, secretscan, strhide
 from .trust import which as _which      # b13: the search path only, never the current folder
 from .english import is_common_word
 from .keepset import ALWAYS_KEEP, is_reserved
@@ -38,7 +38,7 @@ from .secretconst import TEXT_NUM_RE, num_value
 
 CODE_KINDS = ("func", "type", "var", "macro")
 WARNING_KINDS = ("secret", "sensitive_term", "secret_value", "name_part", "unknown_identifier", "real_path",
-                 "unknown_twin_name")
+                 "unknown_twin_name", "ambiguous_name")
 
 # An absolute path (C:\x, C:/x, \\host\share, /home/x) or a relative one with at least one separator. Trailing
 # sentence punctuation is cut off after the match.
@@ -52,7 +52,7 @@ _FILE = r"(?<![\w./\\-])[\w-]+(?:\.[\w-]+)*\.(?:%s)(?![\w-])" % _EXTS
 TOKEN_RE = re.compile(r"(?P<abs>%s)|(?P<rel>%s)|(?P<rel1>%s)|(?P<num>%s)|(?P<id>(?<![\w$])[A-Za-z_]\w*)"
                       % (_ABS, _REL, _FILE, TEXT_NUM_RE.pattern))
 SEP_RE = re.compile(r"[\\/]+")
-ALIAS_LIKE_RE = re.compile(r"[A-Za-z]+_\d{4,}")             # fn_0001, M_0002, K_0001, B_0003, cmt_0004
+ALIAS_LIKE_RE = re.compile(r"[A-Za-z]+_(?:\d{1,3}_)?\d{4,}")             # fn_0001, M_0002, K_0001, B_0003, cmt_0004
 QUOTED_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
 _CAMEL_RE = re.compile(r"[a-z0-9][A-Z]")
 _HUMP_RE = re.compile(r"[A-Z][a-z0-9]+")
@@ -88,10 +88,14 @@ class Warning_:
     column: int         # 1-based
     detail: str = ""
     severity: str = "warning"   # or "info": reported, not counted as a possible leak
+    choices: list | None = None  # 0.7.0b14 (working set): ambiguous_name: [{"project": n, "twin": name}, ...]
 
     def to_json(self) -> dict:
-        return {"kind": self.kind, "severity": self.severity, "text": self.text, "position": self.position,
-                "length": self.length, "line": self.line, "column": self.column, "detail": self.detail}
+        out = {"kind": self.kind, "severity": self.severity, "text": self.text, "position": self.position,
+               "length": self.length, "line": self.line, "column": self.column, "detail": self.detail}
+        if self.choices is not None:
+            out["choices"] = self.choices
+        return out
 
 
 @dataclass
@@ -100,11 +104,16 @@ class Translation:
     text: str
     replacements: dict[tuple[str, str], int] = field(default_factory=dict)
     warnings: list[Warning_] = field(default_factory=list)
+    # names the request may mean without writing them ("the rms calculation function"),
+    # best first; ``clear``: the first one is a clear pick (pre-selected), else a short list to pick from
+    suggestions: list = field(default_factory=list)
+    clear: bool = False
 
     def to_json(self) -> dict:
         return {"direction": self.direction, "text": self.text,
                 "replacements": [{"from": a, "to": b, "count": n} for (a, b), n in self.replacements.items()],
-                "warnings": [w.to_json() for w in self.warnings]}
+                "warnings": [w.to_json() for w in self.warnings],
+                "suggestions": [c.to_json() for c in self.suggestions], "clear": self.clear}
 
     @property
     def leaks(self) -> list[Warning_]:
@@ -179,12 +188,18 @@ class PromptTranslator:
         twin_names = (set(self.fwd.values()) | set(self.dirs.values()) | set(self.secrets)
                       | set(data.get("withheld", {})) | set(data.get("comments", {})) | set(data.get("strings", {})))
         self.twin_names = twin_names
+        # twin names from before the project's name space changed -> today's (read back only)
+        self.former: dict[str, str] = data.get("former_names") or {}
         # identifiers the twin has under their own names (printf, main, library names): not unknown
         self.kept = set(data.get("twin_idents", [])) - twin_names
         cfg = project.cfg
         self.allow = {w.lower() for w in cfg.get("leak_allow") or []}
         code_names = [w for w, k in self.kinds.items() if k in CODE_KINDS]
         self.parts = name_parts(code_names) - self.allow
+        # a keyword of the project's languages (return, while, struct) is never a name part
+        langs = {languages.for_path(o) for o in vault.baseline}
+        self.parts -= {k.lower() for lang in langs if lang in languages.LANGUAGES
+                       for k in languages.LANGUAGES[lang].keywords}
         self.own = project.own_words()      # sensitive_terms and the project name: never "a common English word"
         self.part_example: dict[str, str] = {}
         for w in sorted(code_names, key=len):
@@ -378,7 +393,7 @@ class PromptTranslator:
         for body in secret_texts:
             for m in re.finditer(re.escape(body), text):
                 warn("secret_value", m.start(), m.end(), "equal to a secret text constant (K_)")
-        # b12 (A2): a credential in the request, by its format; the warning carries only the masked value (the
+        # a credential in the request, by its format; the warning carries only the masked value (the
         # position and length still mark it in the request)
         for h in secretscan.scan(text, self.allow):
             line, col = _line_col(text, h.start)
@@ -398,10 +413,41 @@ class PromptTranslator:
             if key not in seen:
                 seen.add(key)
                 unique.append(w)
-        return Translation("to-twin", out.done(), out.replacements, unique)
+        sugg, clear = references.suggest(text, {**self.fwd, **{n: b for n, b in self.withheld.items()}}, self.kinds)
+        for c in sugg:
+            c.file, c.line = self._locate(c.name)
+        return Translation("to-twin", out.done(), out.replacements, unique, sugg, clear)
+
+    def _locate(self, name: str) -> tuple[str, int]:
+        """Where a real name is defined (a function's first line), else its first use; ("", 0) when not found.
+        Only files that hold the name are parsed."""
+        cache = self.__dict__.setdefault("_located", {})
+        if name in cache:
+            return cache[name]
+        first: tuple[str, int] = ("", 0)
+        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+        for rel in sorted(self.paths):
+            p = self.project.root / rel
+            try:
+                src = p.read_bytes().decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            m = word.search(src)
+            if not m:
+                continue
+            if not first[0]:
+                first = (rel, src.count("\n", 0, m.start()) + 1)
+            lang = self.project._mode_for(rel)
+            with contextlib.suppress(Exception):
+                for fn in ledger.functions(src, lang or ""):
+                    if fn.symbol.split(".")[-1].split("::")[-1] == name:
+                        cache[name] = (rel, fn.start_line)
+                        return cache[name]
+        cache[name] = first
+        return first
 
     def _phrase(self, prose: list[tuple[str, int, int]], warn) -> None:
-        """The last words of the prose, spelling out a real name's words ("sample rate", "goertzel detect")."""
+        """The last words of the prose, spelling out a real name's words ("sample rate", "kestrel detect")."""
         if not self.phrases:
             return
         for n in range(min(self.max_phrase, len(prose)), 1, -1):
@@ -409,7 +455,7 @@ class PromptTranslator:
             name = self.phrases.get(seq)
             if name:
                 # every word common or technical, none the project's own ("return value" from return_value0):
-                # information (0.7.0b10); "goertzel detect" stays a warning
+                # information (0.7.0b10); "kestrel detect" stays a warning
                 common = all(is_common_word(w) and w not in self.own for w in seq)
                 warn("name_part", prose[-n][1], prose[-1][2], f"spells out part of the real name {name}"
                      + ("; common words only" if common else ""), "info" if common else "warning")
@@ -422,6 +468,10 @@ class PromptTranslator:
         if self._rtr is None:
             self._rtr = self.project.reverse_translator()
         return self._rtr
+
+    def current_name(self, tok: str) -> str:
+        """A twin name from before the name space changed, as it is called now (else as it is)."""
+        return tok if tok in self.twin_names else self.former.get(tok, tok)
 
     def _path_to_original(self, token: str) -> str:
         sep = "\\" if "\\" in token and "/" not in token else "/"
@@ -437,6 +487,7 @@ class PromptTranslator:
         out = []
         for p in rel.split("/"):
             stem, dot, ext = p.partition(".")
+            p, stem = self.current_name(p), self.current_name(stem)
             out.append(rtr.dirs.get(p) or rtr.word(stem) + dot + ext)
         return lead + sep.join(out) + trail
 
@@ -476,6 +527,7 @@ class PromptTranslator:
                 continue
             if kind != "id":
                 continue
+            tok = self.current_name(tok)
             if tok in self.withheld_back:
                 out.put(start, end, self.withheld_back[tok])
                 continue

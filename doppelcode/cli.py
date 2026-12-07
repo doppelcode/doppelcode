@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -60,17 +61,17 @@ def _cmd_init(args) -> int:
     terms, short = ([], []) if existed else _identity_terms(root)
     path = write_default_config(root, terms)
     print(f"config: {path}" + (" (already there, not changed)" if existed else ""))
-    if not existed:
-        # L5: never silent - a deleted .doppel folder takes the project's exclusions and sensitive terms with it
+    if not existed and previous:
+        # never silent - a deleted .doppel folder takes the project's exclusions and sensitive terms with it;
+        # said only when an earlier config existed (a first init has nothing to lose)
         print("WARNING:   new config: exclusions and sensitive terms are back to defaults - add them again")
-        if previous:
-            print(f"           a previous config of this project was found ({previous[0]}); restore it with: "
-                  f'doppel init "{args.project}" --restore')
+        print(f"           a previous config of this project was found ({previous[0]}); restore it with: "
+              f'doppel init "{args.project}" --restore')
     if args.twin_root:
         folder = Path(args.twin_root).expanduser().resolve()
         set_config_value(root, "twin_root", str(folder))
         if user_config(root).get("twin_dir"):
-            # L1: one place decides where the twin goes; twin_dir (the exact folder) would win over twin_root
+            # one place decides where the twin goes; twin_dir (the exact folder) would win over twin_root
             set_config_value(root, "twin_dir", None)
             print("twin_dir:  removed (twin_root decides where the twin goes now)")
         # b13: a twin folder the user named on the command line is confirmed on this computer
@@ -94,12 +95,19 @@ def _cmd_init(args) -> int:
               'true); turn this off if your tests compare program output')
     from .config import user_config
     if not args.twin_root and not user_config(root).get("twin_root"):
-        # 0.7.0b11 (A6): a tip only; the twin still goes next to the project by default
+        # a tip only; the twin still goes next to the project by default
         example = "C:\\doppel-twins" if os.name == "nt" else "~/doppel-twins"
         print(f"tip:       the AI sees the twin's folder path, and next to the project it shows the names of the "
               f"folders above it. For a neutral folder: doppel init {args.project} --twin-root {example} (new twins "
               "then go to <folder>/twin_<hash>)")
     return 0
+
+
+def _name_space(text: str) -> int:
+    """--name-space: 0 to 999, digits only (it becomes part of every twin name)."""
+    if not re.fullmatch(r"\d{1,3}", text):
+        raise argparse.ArgumentTypeError(f"not a project number (0-999): {text}")
+    return int(text)
 
 
 def _cmd_export(args) -> int:
@@ -111,8 +119,16 @@ def _cmd_export(args) -> int:
         set_config_value(Path(args.project).resolve(), "data_files", args.data)
     if args.build_names:
         set_config_value(Path(args.project).resolve(), "build_names", args.build_names)
+    if args.out_from_config:
+        # the caller took --out from the project's config (a set folder from twin_root), so it is
+        # not the user's own choice: an absolute local folder, and the trust step of a config folder applies
+        if not args.out:
+            raise DoppelError("--out-from-config says where the --out folder came from: give --out too")
+        _require_local_absolute(args.out, "--out (taken from the project's config)")
     proj = Project(args.project, args.out)
-    rep = proj.export(force=args.force, allow_over_budget=args.allow_over_budget)
+    rep = proj.export(force=args.force, allow_over_budget=args.allow_over_budget,
+                      name_space=-1 if args.name_space is None else args.name_space,
+                      out_from_config=args.out_from_config)
     for folder in rep.created:
         print(f"created:   {folder}")
     print(f"twin:      {rep.twin}")
@@ -129,8 +145,23 @@ def _cmd_export(args) -> int:
                                                     if len(rep.new_in_twin) > 20 else "")
               + "  (check that none of them should be in \"ignore\")")
     from .config import save_config_backup
-    save_config_backup(proj.root)              # L5: init can offer it back if .doppel is deleted
+    save_config_backup(proj.root)              # init can offer it back if .doppel is deleted
     print(f"files:     {len(rep.files)} written, {len(rep.skipped)} skipped (not copied)")
+    # skipped source files by name, assembly in one line, build output folders left out
+    sources = getattr(proj, "skipped_sources", [])
+    if sources:
+        print(f"skipped:   {len(sources)} source file(s) in a language not supported yet")
+        for rel in sources:
+            print(f"Skipped (language not supported yet): {rel}")
+    asm = getattr(proj, "assembly_files", [])
+    if asm:
+        print(f"assembly:  {len(asm)} file(s) look like assembly ({', '.join(asm)}): assembly is not supported yet, "
+              "their names will not be renamed")
+    dirs = getattr(proj, "build_dirs", [])
+    if dirs:
+        print(f"build output: {len(dirs)} folder(s) left out with all their files (compiled objects or linked "
+              f"programs inside): {', '.join(d + '/' for d in dirs)} - \"keep_build_dirs\" in .doppel/config.json "
+              "keeps one")
     for line in rep.not_exported:                     # b13: not UTF-8 text: left out
         print(f"not exported: {line}")
     if rep.languages:
@@ -168,6 +199,12 @@ def _cmd_export(args) -> int:
     print(f"strings:   {dict(hide='hidden (str_0001 + format skeleton, restored on import)', scrub='names replaced', keep='kept as is')[smode]}"
           + (" - default with withheld functions / secrets; set \"strings\" in .doppel/config.json to change"
              if proj.cfg.get("strings_by_default") else ""))
+    from .config import PROTECTION_KEYS
+    if smode == "scrub" and any(proj.cfg.get(k) for k in PROTECTION_KEYS):
+        # said at export too, where the choice is made, not only by check
+        print('warning:   strings: scrub with protected code - user-facing strings stay readable and can tell what the '
+              'withheld functions and secret values do. Set "strings": "hide" in .doppel/config.json.')
+    _print_secret_warnings(rep.secret_warnings, False, "warning:")
     print(f"compiler:  {rep.compiler or 'not found - only the built-in stdlib list protects library names'}")
     if rep.unresolved_headers:
         print(f"warning:   {len(rep.unresolved_headers)} header(s) not found, their names may get renamed"
@@ -179,6 +216,17 @@ def _cmd_export(args) -> int:
             print(f"  skipped {s}")
     print("Point the AI agent at the twin folder. Run 'import' to bring its edits back.")
     return 0
+
+
+def _print_secret_warnings(items: list[str], show_all: bool, label: str) -> None:
+    """The looser credential forms (key=value password, account key, bearer token): file and
+    line, value masked; they do not fail check or stop export."""
+    if not items:
+        return
+    print(f"{label}   {len(items)} possible credential(s) in the twin (shown masked). If one is real, remove it or "
+          "add the file to \"ignore\"; if not, add it to leak_allow")
+    for item in items[:len(items) if show_all else 5]:
+        print(f"  {item}")
 
 
 def _parse_renames(items: list[str] | None) -> dict[str, str]:
@@ -308,7 +356,10 @@ def _print_leaks(rep, args) -> None:
         print("  top files: " + ", ".join(f"{rel} {n}" for rel, n in top)
               + (f" (+{len(files) - len(top)} more files)" if len(files) > len(top) else ""))
     # lines whose only leak is an author line are shown once per name below, not one by one
-    shown = [leak for leak, (_, _, items) in zip(rep.leaks, rep.leak_items)
+    # each line says where it is (code, string, comment, text file, file name): allow the word, or hide
+    # strings
+    where = getattr(rep, "leak_where", {})
+    shown = [f"{leak} [{where.get((rel, n), 'code')}]" for leak, (rel, n, items) in zip(rep.leaks, rep.leak_items)
              if any(k != "author line" for k, _ in items)]
     limit = len(shown) if args.leaks_all else args.max_leaks
     for leak in shown[:limit]:
@@ -360,6 +411,7 @@ def _cmd_check(args) -> int:
     _print_leaks(rep, args)
     for warning in rep.warnings:
         print(f"warning:     {warning}")
+    _print_secret_warnings(rep.secret_warnings, args.leaks_all, "warning:  ")
     if rep.secret_hints:
         print(f"hints:       {len(rep.secret_hints)} possible credential(s): a high-entropy value for a password, "
               "secret or token name reaches the twin (shown masked). If it is a real one, remove it from the code or "
@@ -373,6 +425,14 @@ def _cmd_check(args) -> int:
         for hint in rep.hints[:shown]:
             print(f"  {hint}")
     _print_part_hints(rep)
+    if rep.compiler_hints:
+        # a hint only; the exit code does not change
+        names = [h.split(" -> ")[0] for h in rep.compiler_hints]
+        print(f"hints:       {len(names)} renamed name(s) look compiler-provided (the project never declares them; "
+              f"used as a type or spelled like one): {', '.join(rep.compiler_hints[:10])}"
+              f"{', ...' if len(names) > 10 else ''}. If the compiler or a library header this machine does not have "
+              f"provides them, the twin will not compile with it: doppel compiler-names add \"{args.project}\" "
+              f"{' '.join(names[:10])}, then export again")
     if rep.twin_path_words:
         print(f"hints:       the twin's folder path holds {', '.join(rep.twin_path_words)} (sensitive terms or "
               "parts of the project name); the agent sees this path. Use a neutral folder: \"twin_root\" in "
@@ -435,11 +495,76 @@ def _cmd_check(args) -> int:
     return 0 if rep.ok else 1
 
 
+def _cmd_compiler_names(args) -> int:
+    """The project's list of names the compiler provides ("compiler_names"), never renamed."""
+    from .config import set_config_value
+    from .keepset import COMPILER_PROVIDED
+    proj = Project(args.project)
+    current = list(proj.cfg.get("compiler_names") or [])
+    if args.action == "list":
+        print("compiler_names (config): " + (", ".join(current) if current else "(none)"))
+        print("built-in (kept when the project never declares them): " + ", ".join(sorted(COMPILER_PROVIDED)))
+        return 0
+    if not args.names:
+        print(f"error: e.g. doppel compiler-names {args.action} PROJECT q15_t acc40_t", file=sys.stderr)
+        return 2
+    bad = [n for n in args.names if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)]
+    if bad:
+        print(f"error: not a C name: {bad[0]!r} (nothing changed)", file=sys.stderr)
+        return 2
+    changed, unchanged = [], []
+    new = list(current)
+    for n in dict.fromkeys(args.names):
+        if (n in new) == (args.action == "add"):
+            unchanged.append(n)
+            continue
+        changed.append(n)
+        if args.action == "add":
+            new.append(n)
+        else:
+            new.remove(n)
+    if changed:
+        set_config_value(proj.root, "compiler_names", new)
+    if args.json:
+        sys.stdout.buffer.write((json.dumps({"changed": changed, "unchanged": unchanged}, ensure_ascii=True)
+                                 + "\n").encode("ascii"))
+        return 0
+    for n in changed:
+        print(f"{'added' if args.action == 'add' else 'removed'}: {n} (backup: config.json.bak)")
+    for n in unchanged:
+        print(f"{'already listed' if args.action == 'add' else 'not listed'}: {n} (nothing changed)")
+    if changed:
+        print("The next export applies it.")
+    return 0
+
+
 def _cmd_withhold(args) -> int:
     proj = Project(args.project)
+    if args.action in ("add", "remove"):
+        # the CLI owns the config edit (the editor extension calls this)
+        if not args.ids:
+            print(f"error: e.g. doppel withhold {args.action} PROJECT src/f.c::func dsp/ (a function as FILE::NAME, "
+                  "or a file or folder)", file=sys.stderr)
+            return 2
+        from . import withhold
+        res = withhold.edit(proj, args.action, args.ids)
+        if args.json:
+            sys.stdout.buffer.write((json.dumps(res, ensure_ascii=True) + "\n").encode("ascii"))
+            return 0
+        done = "added" if args.action == "add" else "removed"
+        for c in res["changed"]:
+            print(f"{done}: {c['entry']} ({c['key']}; backup: config.json.bak)")
+        for c in res["unchanged"]:
+            print(f"{'already withheld' if args.action == 'add' else 'not withheld'}: {c['entry']} (nothing changed)")
+        if res["strings_hidden"]:
+            print('strings:  hidden from the next export (the default once functions or secrets are protected; set '
+                  '"strings" in .doppel/config.json to change)')
+        if res["changed"]:
+            print("The next export applies it.")
+        return 0
     if args.action == "purpose":
         if not args.ids:
-            print('error: e.g. doppel withhold purpose PROJECT B_0002 "returns (gender, confidence)" '
+            print('error: e.g. doppel withhold purpose PROJECT B_0002 "returns (label, confidence)" '
                   '(no text removes it)', file=sys.stderr)
             return 2
         key = proj.set_withheld_purpose(args.ids[0], " ".join(args.ids[1:]))
@@ -561,9 +686,25 @@ def _cmd_report(args) -> int:
     return 0
 
 
+def _require_local_absolute(folder: str, what: str) -> None:
+    """A folder path that must be absolute and on this computer (not relative, not a network path)."""
+    if folder.startswith(("\\\\", "//")) or not Path(os.path.expanduser(folder)).is_absolute():
+        raise DoppelError(f"{what}: {folder} must be an absolute folder path on this computer (not a relative or "
+                          "network path)")
+
+
 def _cmd_trust(args) -> int:
     """b13: the project's .doppel folder can come from someone else; what it names is confirmed here once."""
     from . import trust
+    if args.twin:
+        # one twin folder the caller showed the user (a set folder from the project's config)
+        _require_local_absolute(args.twin, "--twin")
+        root = Path(args.project).resolve()
+        folder = Path(os.path.expanduser(args.twin)).resolve()
+        trust.remember_twin(root, folder)
+        print("Confirmed on this computer (used from now on):")
+        print(f"  twin folder: {folder}")
+        return 0
     done = trust.confirm(Path(args.project))
     if not done:
         print("Nothing to confirm: the project's config names no tools, flags or twin folder.")
@@ -585,6 +726,14 @@ def _cmd_translate(args) -> int:
     English word that is part of a real name) is printed too, but alone it exits 0."""
     import json
     from .prompt import PromptTranslator
+    # 0.7.0b14 (working set): a project folder or a set file, never both
+    if args.set and args.project:
+        raise DoppelError("give a project folder or --set SET_FILE, not both")
+    if not args.set and not args.project:
+        raise DoppelError("translate needs a project folder or --set SET_FILE")
+    if not args.set and (args.prefer is not None or args.choose):
+        raise DoppelError("--prefer and --choose work with --set only")
+    choose = _parse_choose(args.choose or [])
     if args.stream:
         return _translate_stream(args)
     if args.text is not None:
@@ -596,8 +745,13 @@ def _cmd_translate(args) -> int:
             raise DoppelError(f"cannot read {args.file}: {e.strerror or e}")
     else:
         text = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
-    pt = PromptTranslator(Project(args.project))
-    res = pt.to_twin(text) if args.to_twin else pt.to_original(text)
+    if args.set:
+        from .workset import SetTranslator
+        st = SetTranslator.from_file(args.set)
+        res = st.to_twin(text, args.prefer, choose) if args.to_twin else st.to_original(text)
+    else:
+        pt = PromptTranslator(Project(args.project))
+        res = pt.to_twin(text) if args.to_twin else pt.to_original(text)
     out = sys.stdout.buffer
     if args.json:
         # ASCII only: the caller's console code page never matters
@@ -613,6 +767,17 @@ def _cmd_translate(args) -> int:
     return 3 if res.leaks else 0
 
 
+def _parse_choose(items: list[str]) -> dict[str, int]:
+    """--choose NAME=N (repeatable): the answers to "Which project?"."""
+    out: dict[str, int] = {}
+    for item in items:
+        name, eq, n = item.rpartition("=")
+        if not eq or not name or not n.isdigit() or int(n) < 1:
+            raise DoppelError(f"--choose takes NAME=N (a name and its project number), not {item!r}")
+        out[name] = int(n)
+    return out
+
+
 def _translate_stream(args) -> int:
     """``translate --to-original --stream``: a filter for a running AI agent's output. Reads stdin line by line
     (UTF-8, undecodable bytes replaced), writes each line translated back to the real names as soon as it is
@@ -624,8 +789,17 @@ def _translate_stream(args) -> int:
         raise DoppelError("--stream works with --to-original only")
     if args.text is not None or args.file or args.json:
         raise DoppelError("--stream reads stdin and writes plain text: it takes no --text, --file or --json")
-    pt = PromptTranslator(Project(args.project))
-    pt.rtr                                              # load the mapping before the first line arrives
+    if args.set:
+        # 0.7.0b14 (working set): every member's mapping, and the lines' state (a code fence keeps its project)
+        from .workset import SetTranslator
+        st = SetTranslator.from_file(args.set)
+        for m in st.members:
+            m.pt.rtr
+        back = st.back_lines().line
+    else:
+        pt = PromptTranslator(Project(args.project))
+        pt.rtr                                          # load the mapping before the first line arrives
+        back = lambda s: pt.to_original(s).text         # noqa: E731
     inp, out = sys.stdin.buffer, sys.stdout.buffer
     first = True
     try:
@@ -636,7 +810,7 @@ def _translate_stream(args) -> int:
             if first and raw.startswith(b"\xef\xbb\xbf"):
                 raw = raw[3:]
             first = False
-            out.write(pt.to_original(raw.decode("utf-8", errors="replace")).text.encode("utf-8"))
+            out.write(back(raw.decode("utf-8", errors="replace")).encode("utf-8"))
             out.flush()
     except BrokenPipeError:                             # the reader went away: nothing left to do
         try:                                            # no second error when Python flushes stdout at exit
@@ -681,6 +855,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="rename: also rename words in Makefile / CMake files made of the project's name parts "
                         "(TARGET := falcon_selftest -> w_0001; the build then produces a renamed binary). "
                         "Default keep. Saved in .doppel/config.json")
+    p.add_argument("--name-space", type=_name_space, metavar="N",
+                   help="the project's number in a working set (1-999): every twin name carries it (fn_2_0004), so "
+                        "no two projects of the set share a twin name; 0 removes it. Kept in the vault: later exports "
+                        "without this option keep it")
+    p.add_argument("--out-from-config", action="store_true",
+                   help="the --out folder was taken from the project's config (for example a working-set folder "
+                        "from twin_root), not chosen by the user: it must be absolute, and it is written only when "
+                        "it is this project's twin or was confirmed with 'doppel trust PROJECT --twin DIR'")
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=_cmd_export)
 
@@ -728,20 +910,35 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="suggest: every candidate, grouped by file and function")
     p.add_argument("--top", type=int, default=50, help="suggest: how many ranked candidates to show (default 50)")
     p.add_argument("--json", action="store_true", help="suggest: every candidate as JSON (file, function, line, "
-                   "text, rule, symbol, marked), for the VS Code extension")
+                   "text, rule, symbol, marked), for the editor extension")
     p.set_defaults(func=_cmd_secrets)
 
-    p = sub.add_parser("withhold", help="withheld functions: list them, release some for one export, or "
-                                         "give one a purpose line for the AI")
-    p.add_argument("action", choices=("list", "release", "purpose"))
+    p = sub.add_parser("withhold", help="withheld functions: add or remove them, list them, release some for one "
+                                         "export, or give one a purpose line for the AI")
+    p.add_argument("action", choices=("list", "add", "remove", "release", "purpose"))
     p.add_argument("project")
-    p.add_argument("ids", nargs="*", help="release: B_ ids (see 'list'); purpose: one B_ id, then the text")
+    p.add_argument("ids", nargs="*", help="add / remove: functions as FILE::NAME (FILE::Class for every method), or "
+                                          "files and folders; release: B_ ids (see 'list'); purpose: one B_ id, "
+                                          "then the text")
     p.add_argument("--reason", help="release: why (kept in the exposure ledger)")
+    p.add_argument("--json", action="store_true",
+                   help="add / remove: print {changed, unchanged, strings_hidden} as JSON")
     p.set_defaults(func=_cmd_withhold)
+
+    p = sub.add_parser("compiler-names", help="names the compiler itself provides (fixed-point types, ...): never "
+                                               "renamed; add or remove them, or list them")
+    p.add_argument("action", choices=("list", "add", "remove"))
+    p.add_argument("project")
+    p.add_argument("names", nargs="*", help="add / remove: C names, e.g. q15_t")
+    p.add_argument("--json", action="store_true", help="add / remove: print {changed, unchanged} as JSON")
+    p.set_defaults(func=_cmd_compiler_names)
 
     p = sub.add_parser("trust", help="confirm the tools, flags and twin folder this project's .doppel folder names, "
                                       "once on this computer (they are used only after that)")
     p.add_argument("project")
+    p.add_argument("--twin", metavar="DIR",
+                   help="confirm only this twin folder (an absolute path), for example a working-set folder the "
+                        "project's config names; used with 'export --out DIR --out-from-config'")
     p.set_defaults(func=_cmd_trust)
 
     p = sub.add_parser("lookup", help="translate a name in either direction")
@@ -751,7 +948,15 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("translate", help="translate a request to the AI to the twin's names (with a leak check), "
                                           "or the AI's reply back to the real names; writes nothing")
-    p.add_argument("project")
+    p.add_argument("project", nargs="?", help="the project folder (or --set for a working set)")
+    p.add_argument("--set", metavar="SET_FILE",
+                   help="a working set: one request across several projects, each with its own vault (a JSON file "
+                        "with members [{n, root}]; their twins are project_N folders). Paths get their project_N "
+                        "subfolder; a name two projects map differently is marked, never guessed")
+    p.add_argument("--prefer", type=int, metavar="N",
+                   help="with --set: a name two projects have means project_N's (the request refers to it)")
+    p.add_argument("--choose", action="append", metavar="NAME=N",
+                   help="with --set: NAME means project_N's (the answer to \"Which project?\"; repeat for more)")
     way = p.add_mutually_exclusive_group(required=True)
     way.add_argument("--to-twin", action="store_true", help="real names -> twin names, and warn about leaks")
     way.add_argument("--to-original", action="store_true", help="twin names -> real names")
@@ -768,6 +973,13 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     project = getattr(args, "project", None)
+    # the project folder must exist and be a folder: one line, never a traceback, and nothing is
+    # created (a pasted path with "<" and ">" around it, resolved under the current folder, made .doppel there)
+    if project is not None:
+        why = _project_folder_problem(project)
+        if why:
+            print(f"error: {why}: {project}", file=sys.stderr)
+            return 2
     if project and both_state_dirs(Path(project).resolve()):
         used = state_dir_name(Path(project).resolve())
         print(f"warning: this project has both .doppel and .cobf; DoppelCode uses {used}"
@@ -782,6 +994,23 @@ def main(argv: list[str] | None = None) -> int:
     except DoppelError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    except OSError as e:
+        # a file system error (a locked file, a path the system refuses): one line, not a traceback
+        print(f"error: {e.strerror or e}{f': {e.filename}' if getattr(e, 'filename', None) else ''}", file=sys.stderr)
+        return 2
+
+
+def _project_folder_problem(project: str) -> str | None:
+    """Why `project` is not a project folder ("project folder not found", "not a folder"), or None."""
+    try:
+        p = Path(project)
+        if not p.exists():
+            return "project folder not found"
+        if not p.is_dir():
+            return "not a folder"
+    except (OSError, ValueError):
+        return "project folder not found"              # characters the file system does not allow
+    return None
 
 
 

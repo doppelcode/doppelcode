@@ -42,12 +42,16 @@ DEFAULT_CONFIG: dict = {
     "ignore": [".git", ".svn", ".hg", ".doppel", ".cobf", ".vscode", ".vs", ".idea", ".claude", ".settings", ".metadata",
                "build", "*.o", "*.obj", "*.exe", "*.a", "*.lib", "*.so", "*.dll", "*.elf", "*.bin", "*.hex",
                "*.map", "*.suo", "*.user", "*.sdf", "*.ipch", "*.code-workspace", "c_cpp_properties.json",
-               # 0.7.0b10: Eclipse-based IDE project files (toolchain names, absolute paths, workspace names) and
+               # 0.7.0b10: project files of some IDEs (toolchain names, absolute paths, workspace names) and
                # backup copies of sources (often older, more revealing)
                ".project", ".cproject", ".xxproject", "*.c_", "*.h_", "*.bak", "*.orig", "*~"],
     "exclude": [],                    # third-party: copied verbatim, its identifiers are kept
+    "keep_build_dirs": [],            # 0.7.0b14: folders kept although they hold build output (objects, linked
+                                      # programs); without this such a folder is left out with all its files
     "copy_verbatim": [],              # other files to copy unchanged (default: not copied)
     "keep": [],                       # identifiers never renamed
+    "compiler_names": [],             # 0.7.0b14: types and keywords the compiler itself provides, never renamed
+                                      # (doppel compiler-names add)
     "keep_prefixes": [],
     "keep_regex": [],
     "force_rename": [],               # renamed even if they look external
@@ -63,10 +67,10 @@ DEFAULT_CONFIG: dict = {
                                       # | "copy": also the data files the code names, renamed
     "strings": "scrub",               # "keep" | "scrub" (names only) | "hide" (literal -> "str_0001 %d\n");
                                       # default "hide" when functions are withheld or secrets are marked
-    "hide_output_strings": False,     # b12 (A3): hide string literals passed to output-only calls (printf, puts,
+    "hide_output_strings": False,     # hide string literals passed to output-only calls (printf, puts,
                                       # print, logging) even with strings scrub / keep; a config without the key
                                       # keeps the old behavior; init writes true
-    "output_functions": [],           # b12 (A3): the project's own output-only calls (log macros: LOG_INFO)
+    "output_functions": [],           # the project's own output-only calls (log macros: LOG_INFO)
     "rename_files": True,             # not set: false when the project has a CMake build (or a build file
                                       # that computes file paths), so the twin builds with it
     "keep_test_names": True,          # pytest projects: test_* / Test* / pytest_* names and pytest's fixture
@@ -75,11 +79,11 @@ DEFAULT_CONFIG: dict = {
     "compiler": None,                 # default: auto-detect gcc/clang
     "include_dirs": [],               # extra system include dirs to harvest
     "cxx_compiler": None,             # g++ / clang++ for C++ (default: next to the C compiler)
-    "javac": None,                    # Java compiler (default: PATH, JAVA_HOME, ~/.jdks, Android Studio)
-    "csc": None,                      # C# compiler (default: Visual Studio Roslyn, .NET SDK, .NET Framework)
-    "node": None,                     # Node.js for the JS / TS syntax check (default: PATH, then VS Code's)
+    "javac": None,                    # Java compiler (default: PATH, JAVA_HOME, ~/.jdks, an IDE's JDK)
+    "csc": None,                      # C# compiler (default: the IDE build tools, .NET SDK, .NET Framework)
+    "node": None,                     # Node.js for the JS / TS syntax check (default: PATH, then the editor's bundled runtime)
     "compile_flags": [],              # extra flags for the compile check; [] = the compiler's default
-                                      # C dialect, like a plain "gcc main.c" build (e.g. M_PI is defined)
+                                      # C dialect, like a plain "cc main.c" build (e.g. M_PI is defined)
     "sensitive_terms": [],            # substrings that must not appear in the twin (leak check)
     "accept_file_names": False,       # 0.7.0b10: true = the file and folder names the twin keeps (rename_files /
                                       # rename_dirs off, e.g. for a CMake build) are accepted: check reports them
@@ -136,7 +140,7 @@ def load_config(root: Path) -> dict:
             raise ValueError(f"{root / state_dir_name(root) / 'config.json'}: {key} must be a folder path or null, "
                              f"not {json.dumps(v)}")
     # Withheld functions / secret constants: user-facing strings would still tell the purpose and the
-    # features ("ACCURATE REAL-TIME GENDER VOICE DETECTOR", pilot round 2 R2.3), so strings are hidden
+    # features (a banner such as "PRECISE REAL-TIME TIDE LEVEL MONITOR"), so strings are hidden
     # unless the project sets "strings" itself.
     if "strings" not in user and any(cfg[k] for k in PROTECTION_KEYS):
         cfg["strings"] = "hide"
@@ -151,14 +155,56 @@ IGNORE_B10 = (".project", ".cproject", ".xxproject", "*.c_", "*.h_", "*.bak", "*
 AUTO_KEYS = ("rename_files", "keep_test_names")
 
 
+STATE_IGNORE = ("# DoppelCode: the vault, the leaks list and the other state files hold the project's real names.\n"
+                "# Keep them out of version control; the config may be shared.\n*\n!.gitignore\n!config.json\n")
+
+
+def ensure_state_ignore(state_dir: Path) -> None:
+    """An ignore file in the state folder, written once (never changed after that), so a commit
+    of the project does not take the vault or the leaks list with it. A failure never stops the caller."""
+    f = Path(state_dir) / ".gitignore"
+    if f.exists() or not Path(state_dir).is_dir():
+        return
+    try:
+        f.write_text(STATE_IGNORE, encoding="utf-8")
+    except OSError:
+        pass
+
+
+# config keys whose values are private words
+PRIVATE_LIST_KEYS = ("sensitive_terms", "secret_values", "secret_symbols", "withheld_purpose")
+
+
+def tracked_private_keys(root: Path) -> list[str]:
+    """The private lists (PRIVATE_LIST_KEYS, not empty) of a .doppel/config.json that git tracks; [] when the file
+    is not tracked, there is no repository or no git, or anything fails."""
+    import subprocess
+    from .trust import which
+    f = Path(root) / STATE_DIR / "config.json"
+    git = which("git")
+    if not git or not f.is_file():
+        return []
+    try:
+        data = json.loads(f.read_text(encoding="utf-8-sig"))
+        keys = [k for k in PRIVATE_LIST_KEYS if isinstance(data, dict) and data.get(k)]
+        if not keys:
+            return []
+        r = subprocess.run([git, "ls-files", "--error-unmatch", "--", f"{STATE_DIR}/config.json"], cwd=root,
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return keys if r.returncode == 0 else []
+
+
 def write_default_config(root: Path, sensitive_terms: list[str] | None = None) -> Path:
     """Writes the defaults when there is no config yet; ``sensitive_terms`` prefills that key (init: the OS user
     name and git user.name)."""
     path = root / state_dir_name(root) / "config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_state_ignore(path.parent)
     if not path.exists():
         data = {k: v for k, v in DEFAULT_CONFIG.items() if k not in AUTO_KEYS}
-        data["hide_output_strings"] = True      # b12 (A3): on for new projects
+        data["hide_output_strings"] = True      # on for new projects
         if sensitive_terms:
             data["sensitive_terms"] = list(sensitive_terms)
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -173,22 +219,29 @@ BUILD_NAME_MODES = ("keep", "rename")
 
 def set_config_value(root: Path, key: str, value) -> Path:
     """Set one key in <project>/.doppel/config.json (created with only that key if missing)."""
-    if key not in DEFAULT_CONFIG:
-        raise ValueError(f"unknown config key {key}")
+    return set_config_values(root, {key: value})
+
+
+def set_config_values(root: Path, values: dict) -> Path:
+    """Set keys in <project>/.doppel/config.json in one write (0.7.0b14: withhold add / remove changes two lists at
+    once): config.json.bak holds the config from before the call, then a temporary file replaces the config."""
+    unknown = set(values) - set(DEFAULT_CONFIG)
+    if unknown:
+        raise ValueError(f"unknown config key {sorted(unknown)[0]}")
     path = root / state_dir_name(root) / "config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if data.get(key) != value:
-        if path.exists():                     # b12 night (L5): the config before every change DoppelCode makes
+    if any(data.get(k) != v for k, v in values.items()):
+        if path.exists():                     # the config before every change DoppelCode makes
             shutil.copy2(path, path.with_name("config.json.bak"))
-        data[key] = value
+        data.update(values)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         tmp.replace(path)
     return path
 
 
-# -- config backups (b12 night, L5) ------------------------------------------------------------------------------
+# -- config backups ------------------------------------------------------------------------------
 # Deleting .doppel and running init again used to reset "ignore" and "sensitive_terms" silently. Export now keeps
 # a copy of the project's config outside the project and outside the twin (never in the twin: the agent would read
 # the sensitive terms there), in a per-user folder, owner-only on Linux and macOS.

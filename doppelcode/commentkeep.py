@@ -1,7 +1,7 @@
 """Comments an AI dropped while rewriting code.
 
 With ``comments: hide`` the twin's comments are placeholders (``// cmt_0040``). An AI that returns a whole
-function often leaves them out (pilot round 3: 9 comments of process_audio_file and main), and import would
+function often leaves them out (all nine comments of two functions, in one case), and import would
 then delete the real comments from the original. A placeholder the AI dropped next to code it kept is put
 back; one that went together with the code around it (a deleted block) stays deleted.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 import difflib
 import re
 
-_ID = r"cmt_\d{4,}"
+_ID = r"cmt_(?:\d{1,3}_)?\d{4,}"
 # A line that is only a placeholder comment: // cmt_0001, /* cmt_0001 */, # cmt_0001
 COMMENT_LINE_RE = re.compile(rf"^[ \t]*(?://[ \t]*{_ID}|/\*[ \t]*{_ID}[ \t]*\*/|#[ \t]*{_ID})[ \t]*$")
 # A placeholder comment at the end of a code line

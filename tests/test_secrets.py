@@ -1,15 +1,12 @@
-"""Secret constants (spec Secret_Constants_and_Exposure_Ledger_Spec_v1.0, Part A)."""
+"""Secret constants."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import os
 import re
 import shutil
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 
@@ -18,9 +15,6 @@ sys.path.insert(0, str(ROOT))
 
 from doppelcode import secretconst as sc  # noqa: E402
 from doppelcode.project import Project  # noqa: E402
-
-# Gender_detector acceptance: set DOPPEL_GENDER_SAMPLE to simple_gender_detector.py (skipped otherwise)
-GENDER = Path(os.environ.get("DOPPEL_GENDER_SAMPLE") or "-")
 
 PY = '''import math
 
@@ -105,7 +99,7 @@ class MarkingTests(SecretTestBase):
         self.assertTrue(any("secret value 0x91" in l for l in Project(orig).check(compile_check=False).leaks))
 
     def test_value_list_matches_number_tokens_by_value_and_form(self):
-        # Pilot round 2: "3.0" hid every 3; "0.2f" turned "%.2f" into "%K_0008f".
+        # "3.0" must not hide every 3, and "0.2f" must not turn "%.2f" into "%K_0008f".
         src = ('import numpy\n\n\ndef f(x, a):\n    for i in range(3):\n        x[i] *= 3.0\n'
                '    y = a * 3. + 0.2\n    print("%.2f %5.2f {:.2f}" % (y, 0.2, 3), f"{y:.2f}")\n'
                '    return x[3] + 0.2  # cut at 0.2, 3 taps\n')
@@ -139,7 +133,7 @@ class MarkingTests(SecretTestBase):
         self.assertEqual((rep.roundtrip_failures, rep.leaks), ([], []))
 
     def test_secret_table_values_hidden_elsewhere(self):
-        # Pilot round 2 (R2.1): a test generator hard-coded 4 of the 16 secret tones.
+        # a test generator that hard-codes some values of a secret table
         tones = ('const double tones[] = {150.0, 175.0, 400.0, 3.0};\n'
                  'const int target[] = {10, 5, 3, 1};\n')
         gen = ('#include <math.h>\n\nchar path[400];\n\n'
@@ -169,9 +163,9 @@ class MarkingTests(SecretTestBase):
         self.assertEqual(items["other"]["secret_table_values"], 0)
 
     def test_secret_table_values_hidden_elsewhere_python(self):
-        src = ('PITCH = [145.5, 170.25, 212.0]\n\n\ndef demo():\n'
+        src = ('TEMPO = [145.5, 170.25, 212.0]\n\n\ndef demo():\n'
                '    return [170.25, 3, 212, 212.0]  # 145.5 Hz\n')
-        orig, twin = self.project({"m.py": src}, {"secret_symbols": ["PITCH"]})
+        orig, twin = self.project({"m.py": src}, {"secret_symbols": ["TEMPO"]})
         text = self.twin_py(twin).read_text(encoding="utf-8")
         self.assertNotIn("170.25", text)
         self.assertNotIn("212.0", text)
@@ -469,9 +463,9 @@ PILOT = ROOT / "pilot"
 
 @unittest.skipUnless((PILOT / "answers" / "T1_slice.txt").is_file(), "pilot material missing")
 class PilotT1WithSecrets(SecretTestBase):
-    """Spec 7.2: the pilot's T1 fix, applied to a full twin with secrets on, imports cleanly and passes
+    """The pilot's T1 fix, applied to a full twin with secrets on, imports cleanly and passes
     the T1 checks (self-test, CBC round trips and ciphertext identical to the `cryptography` library).
-    pilot/tests/test_c.py itself needs make and a POSIX shell; the same checks are run here with gcc."""
+    pilot/tests/test_c.py itself needs make and a POSIX shell; the same checks are run here with the C compiler."""
 
     def test_t1_fix_imports_and_passes(self):
         try:
@@ -480,20 +474,20 @@ class PilotT1WithSecrets(SecretTestBase):
         except ImportError:
             self.skipTest("cryptography not installed")
         from doppelcode import headers
-        gcc = headers.find_compiler(None)
-        if not gcc:
+        cc = headers.find_compiler(None)
+        if not cc:
             self.skipTest("no C compiler")
         import subprocess
         orig, twin = self.tmp / "aes_t1", self.tmp / "aes_t1_twin"
         shutil.copytree(PILOT / "orig" / "aes_t1", orig)
         (orig / ".cobf" / "config.json").write_text(json.dumps(AesAcceptance.CONFIG))   # a pilot vault made by cobf
-        # b13: the pilot vault was made on another computer: its twin folder is this test's
+        # the pilot vault was made on another computer: its twin folder is this test's
         vf = orig / ".cobf" / "vault.json"
         v = json.loads(vf.read_text(encoding="utf-8"))
         v["twin"] = str(twin)
         vf.write_text(json.dumps(v), encoding="utf-8")
         Project(orig, twin).export()
-        # Replace the twin's CBC decrypt with DeepSeek's answer (same aliases as the pilot vault).
+        # Replace the twin's CBC decrypt with a chat model's answer (same aliases as the pilot vault).
         answer = (PILOT / "answers" / "T1_slice.txt").read_text(encoding="utf-8").strip() + "\n"
         name = re.match(r"\w+ (fn_\d{4})\(", answer).group(1)
         tp = twin / "src" / "mod_0001.c"
@@ -510,13 +504,13 @@ class PilotT1WithSecrets(SecretTestBase):
         rep = Project(orig).import_changes()
         self.assertEqual((rep.refused, rep.conflicts), ([], []), rep.alias_open)
         self.assertIn("0x1b", (orig / "src" / "falcon_aes.c").read_text(encoding="utf-8"))   # real values back
-        env = headers.compiler_env(gcc)
+        env = headers.compiler_env(cc)
         build = self.tmp / "build"
         build.mkdir()
 
         def compile_run(main: Path, *args: str) -> subprocess.CompletedProcess:
             exe = build / (main.stem + ".exe")
-            r = subprocess.run([gcc, "-std=c99", "-O1", "-I", str(orig / "include"), str(orig / "src" / "falcon_aes.c"),
+            r = subprocess.run([cc, "-std=c99", "-O1", "-I", str(orig / "include"), str(orig / "src" / "falcon_aes.c"),
                                 str(main), "-o", str(exe)], capture_output=True, text=True, env=env)
             if r.returncode:
                 self.skipTest("cannot build here: " + r.stderr[-300:])
@@ -544,84 +538,6 @@ if(falcon_cbc_decrypt(&x,o,cl,r,&rl))return 4;if(rl!=n||memcmp(r,p,n))return 5;r
                 [str(build / "t.exe"), str(n)], capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(r.returncode, 0, f"length {n}: exit {r.returncode}")
             self.assertEqual(r.stdout.strip(), want.hex(), f"length {n}")
-
-
-@unittest.skipUnless(GENDER.is_file(), "Gender_detector not on this PC")
-class GenderDetectorAcceptance(SecretTestBase):
-    SYMBOLS = ["male_threshold", "female_threshold", "pre_emphasis", "lpc_order"]
-    VALUES = ["140", "165", "3.0", "4.0", "3.3", "3.7", "0.015", "0.4", "0.04", "40", "0.6", "50", "0.75", "0.7",
-              "1.5", "0.8", "0.97", "12"]
-    MUST_SUGGEST = ["145", "170", "140", "165", "150", "180", "120", "155", "3.0", "4.0", "3.3", "3.7", "0.015",
-                    "0.4", "0.04"]
-
-    def setUp(self):
-        super().setUp()
-        self.src = GENDER.read_text(encoding="utf-8")          # read only - the original is never modified
-
-    def test_suggest_finds_pitch_formant_and_gates(self):
-        found = {c.text for c in sc.suggest(self.src, GENDER.name, "python")}
-        for v in self.MUST_SUGGEST:
-            self.assertIn(v, found, v)
-
-    def test_twin_hides_values_parses_imports_and_checks(self):
-        orig, twin = self.project({GENDER.name: self.src}, {"comments": "hide", "secret_symbols": self.SYMBOLS,
-                                                             "secret_values": self.VALUES})
-        rep = Project(orig).check(compile_check=True)
-        self.assertEqual(rep.roundtrip_failures, [])
-        self.assertEqual(rep.leaks, [])                                     # no marked value in the twin
-        self.assertEqual((rep.python_checked, rep.python_differ), (1, []))   # identical after restore
-        tp = self.twin_py(twin)
-        text = tp.read_text(encoding="utf-8")
-        for v in ("145", "170", "0.97", "0.015", "3.7"):
-            self.assertNotRegex(text, r"(?<![\w.])%s(?![\d.])" % re.escape(v))
-        # import the twin with its dummy values (stubbing what is not installed here)
-        stubs = {}
-        for name in ("sounddevice", "scipy", "scipy.signal", "scipy.linalg"):
-            try:
-                if name == "sounddevice":                 # always stubbed: no audio device, no PortAudio
-                    raise ImportError(name)
-                importlib.import_module(name)
-            except (ImportError, OSError):                # sounddevice raises OSError without PortAudio
-                mod = types.ModuleType(name)
-                mod.__path__ = []
-
-                def attr(name, _m=mod):
-                    if name.startswith("__"):
-                        raise AttributeError(name)
-                    return lambda *a, **k: None
-                mod.__getattr__ = attr
-                stubs[name] = sys.modules[name] = mod
-        sys.path.insert(0, str(twin))
-        try:
-            spec = importlib.util.spec_from_file_location("gd_twin", tp)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            self.assertTrue(any(isinstance(v, type) for v in vars(module).values()))
-        finally:
-            sys.path.remove(str(twin))
-            sys.modules.pop("doppel_secrets", None)
-            for name in stubs:
-                sys.modules.pop(name, None)
-
-        # A hand edit: a log line inside detect_gender_from_features, using K_ aliases.
-        vault = json.loads((orig / ".doppel" / "vault.json").read_text(encoding="utf-8"))
-        fn = vault["words"]["detect_gender_from_features"]
-        lines = text.splitlines(keepends=True)
-        start = next(i for i, l in enumerate(lines) if f"def {fn}(" in l)
-        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("    def "))
-        body = "".join(lines[start:end])
-        ks = list(dict.fromkeys(re.findall(r"K_\d{4}", body)))[:2]
-        insert = start + 2                                                    # after the def and docstring
-        lines.insert(insert, f'        print("gate", {ks[0]}, {ks[1]})\n')
-        tp.write_text("".join(lines), encoding="utf-8")
-        rep = Project(orig).import_changes()
-        self.assertEqual(rep.refused, [], rep.alias_open)
-        back = (orig / GENDER.name).read_text(encoding="utf-8")
-        want = f'        print("gate", {vault["secrets"][ks[0]]["literal"]}, {vault["secrets"][ks[1]]["literal"]})'
-        self.assertIn(want, back)
-        self.assertNotIn("K_", back)
-        self.assertNotIn("doppel_secrets", back)
-        self.assertEqual(back.replace(want + "\n", ""), self.src)
 
 
 if __name__ == "__main__":

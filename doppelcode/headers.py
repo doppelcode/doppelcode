@@ -49,7 +49,7 @@ def find_cxx_compiler(configured: str | None, c_compiler: str | None) -> str | N
 
 
 def compiler_env(compiler: str) -> dict:
-    """Environment with the compiler's own bin dir first (needed for MSYS2 gcc's DLLs)."""
+    """Environment with the compiler's own bin dir first (a compiler whose DLLs sit next to it needs this)."""
     env = dict(os.environ)
     bindir = str(Path(compiler).resolve().parent)
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")

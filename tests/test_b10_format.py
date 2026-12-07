@@ -1,4 +1,4 @@
-"""DoppelCode 0.7.0b10 (Part A, A1): format specifiers in hidden strings (strings: hide) stay visible."""
+"""Format specifiers in hidden strings (strings: hide) stay visible."""
 
 from __future__ import annotations
 

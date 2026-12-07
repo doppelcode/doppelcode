@@ -1,5 +1,5 @@
-"""DoppelCode 0.7.0b12, night of 2 Dec: import --discard (A1), secret patterns in check and translate (A2), and text in
-output-only calls hidden under strings: scrub (A3). Made-up names; every key-like value here is built at run time and
+"""import --discard, secret patterns in check and translate, and text in output-only calls hidden under
+strings: scrub. Made-up names; every key-like value here is built at run time and
 marked FAKE, so no file holds a realistic credential."""
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ class Base(unittest.TestCase):
 
 
 class Discard(Base):
-    """A1: import --discard [--only FILE] [--dry-run]."""
+    """import --discard [--only FILE] [--dry-run]."""
 
     def test_changed_created_deleted_and_the_project_untouched(self):
         proj = self.export()
@@ -154,7 +154,7 @@ class Discard(Base):
 
 
 class Secrets(Base):
-    """A2: credentials by their format, masked; hints for high-entropy password values."""
+    """Credentials by their format, masked; hints for high-entropy password values."""
 
     def test_scan_formats_masked(self):
         key = fake("sk-", "ant-", "FAKE", "x" * 30)
@@ -210,7 +210,7 @@ class Secrets(Base):
 
 
 class OutputStrings(Base):
-    """A3: hide_output_strings."""
+    """hide_output_strings."""
 
     def test_c_output_hidden_data_kept_round_trip(self):
         self.config(strings="scrub", hide_output_strings=True)

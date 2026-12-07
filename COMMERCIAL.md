@@ -1,8 +1,8 @@
 # Commercial License
 
-**Version:** 1.1
+**Version:** 1.2
 
-**Date:** 2026-11-29
+**Date:** 2026-12-07
 
 **Scope:** Who needs a paid license for DoppelCode, what it costs and how to get one
 

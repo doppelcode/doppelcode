@@ -612,7 +612,7 @@ WORDS = frozenset({
     "XCODE_SCHEME_ZOMBIE_OBJECTS", "XCODE_VERSION", "XCTEST", "XML", "XOR", "XZ", "YES", "ZIP_LISTS",
 })
 
-# "cmake -E <command>" tool commands (cmake -E echo, copy_if_different, ...): curl's build calls them
+# "cmake -E <command>" tool commands (cmake -E echo, copy_if_different, ...): a large C project's build calls them
 WORDS = WORDS | frozenset({
     "capabilities", "cat", "chdir", "compare_files", "copy", "copy_directory", "copy_if_different",
     "create_hardlink", "create_symlink", "echo", "echo_append", "env", "environment", "false", "make_directory",
@@ -623,7 +623,7 @@ WORDS = WORDS | frozenset({
 # CMake's own modules (include(CheckSymbolExists), find_package(ZLIB) finds FindZLIB) and the public functions
 # and macros they define (check_symbol_exists, cmake_push_check_state), from CMake 3.22's Modules folder
 # (0.7.0b10): build_names "rename" renamed CMakePushCheckState and friends when their words were also name
-# parts of the project (curl twin: include could not find w_0642)
+# parts of the project (a large C project's twin: include could not find w_0642)
 MODULES = frozenset({
     "AddFileDependencies", "AndroidNdkGdb", "AndroidNdkModules", "AndroidTestUtilities", "BundleUtilities", "CMake",
     "CMakeASM-ATTInformation", "CMakeASMInformation", "CMakeASM_MASMInformation", "CMakeASM_NASMInformation",
@@ -792,7 +792,7 @@ COMMANDS = COMMANDS | MODULE_COMMANDS
 # The keyword arguments CMake's modules parse (cmake_parse_arguments: COMPATIBILITY, ...) and the words of
 # their file names, which some keyword values select (BasicConfigVersion-SameMajorVersion.cmake.in), from CMake
 # 3.22, top-level modules only (0.7.0b11: the per-compiler and per-platform files are left out) (0.7.0b10:
-# build_names "rename" renamed SameMajorVersion in curl's write_basic_package_version_file())
+# build_names "rename" renamed SameMajorVersion in a large C project's write_basic_package_version_file())
 MODULE_WORDS = frozenset({
     "ADDITIONAL_PATH", "ADD_REMOVE", "ALLOW_UNKNOWN_COMPILERS", "ALLOW_UNKNOWN_COMPILER_VERSIONS", "ALT",
     "APPEND_PATH", "ARCHIVE_DIR", "ARCHIVE_FILE", "ARCH_INDEPENDENT", "ATTCompiler", "ATTInformation", "AUT",
