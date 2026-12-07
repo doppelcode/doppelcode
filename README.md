@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/doppelcode/doppelcode/main/media/brand/doppelcode-logo-horizontal-final-transparent.svg">
+  <img alt="DoppelCode" src="https://raw.githubusercontent.com/doppelcode/doppelcode/main/media/brand/doppelcode-logo-horizontal-final.svg" width="480">
+</picture>
+
 # DoppelCode - a private twin of your code for AI agents
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
