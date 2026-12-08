@@ -578,7 +578,7 @@ def suggest(src: str, rel: str, lang: str) -> list[Candidate]:
             if _numeric_display(value):
                 tables.append((value.lineno, value.end_lineno or value.lineno))
             if _numeric_display(value) and (len(value.elts) >= 8 or _telling_small_table(
-                    ast.get_source_segment(src, value) or "", "python")):
+                    ast.get_source_segment(pyparse.stand_in(src), value) or "", "python")):
                 add(value.lineno, f"table of {len(value.elts)} numbers",
                     "coefficient table" if len(value.elts) >= 8 else "small table", names[0] if names else None)
     out = [c for c in out if not (c.rule in ("hex constant", "tuned float", "compared with a variable")

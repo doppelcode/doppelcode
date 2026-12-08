@@ -27,7 +27,7 @@
 
 ## 2. Supported Versions
 
-Only the latest release gets security fixes. Users of 0.7.0b13 or older should upgrade to 0.7.0b14 or later.
+Only the latest release gets security fixes. Users of 0.7.0b14 or older should upgrade to 0.7.0b15 or later.
 
 ## 3. How to Report
 

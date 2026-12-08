@@ -7,7 +7,7 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b14 (public beta)
+**Version:** 0.7.0b15 (public beta)
 
 **Date:** 2026-12-07
 

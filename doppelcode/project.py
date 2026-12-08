@@ -905,7 +905,8 @@ class Project:
                         "# Not found during export: names used from them may get renamed. Install / configure the\n"
                         "# project (or add include_dirs) so DoppelCode can read them.\n"
                         + "".join(f"header  {h}\n" for h in sorted(unresolved))
-                        + "".join(f"module  {m}\n" for m in sorted(py_unresolved)), encoding="utf-8")
+                        + "".join(f"module  {m}\n" for m in sorted(py_unresolved)), encoding="utf-8",
+                        errors="surrogateescape")       # a header name with a byte that is not UTF-8, as written
                     report.missing_file = str(missing)
                 elif missing.exists():
                     missing.unlink()
@@ -2244,7 +2245,8 @@ class Project:
         lines += report.alias_open
         lines += ["", "To keep all of them as they are:",
                   f'  doppel import "{self.root}" --accept {" ".join(report.alias_tokens)}']
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # a twin line can hold a byte that is not UTF-8: it is written as in the twin
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")
         return path
 
     # -- import ----------------------------------------------------------
@@ -2868,7 +2870,8 @@ class Project:
                               if rep.kept_name_lines else "")
                            + ("\n# hints: name parts that are common or technical words (lines)\n"
                               + "".join(f"{w}: {n}\n" for w, n in rep.part_hint_words.items())
-                              if rep.part_hint_words else ""), encoding="utf-8")
+                              if rep.part_hint_words else ""), encoding="utf-8",
+                           errors="surrogateescape")   # a byte that is not UTF-8 is written as in the source
             rep.leaks_file = str(out)
             # the same list for tools (the editor's Check page): each finding with its word and
             # where it is, so a fix can be offered per word (allow it) or per place (hide strings)
@@ -2879,8 +2882,11 @@ class Project:
                             else text if kind in ("renamed name", "file name", "sensitive term") else "")
                     items.append({"file": r, "line": n, "kind": kind, "text": text, "word": word,
                                   "where": rep.leak_where.get((r, n), "code")})
-            (self.state_dir / "leaks.json").write_text(json.dumps({"version": 1, "items": items}, ensure_ascii=False,
-                                                                  indent=0) + "\n", encoding="utf-8")
+            listed = json.dumps({"version": 1, "items": items}, ensure_ascii=False, indent=0)
+            if pyparse.has_escaped(listed):
+                # a byte that is not UTF-8 (in an author line) cannot be written as UTF-8: the JSON escapes it
+                listed = json.dumps({"version": 1, "items": items}, ensure_ascii=True, indent=0)
+            (self.state_dir / "leaks.json").write_text(listed + "\n", encoding="utf-8")
 
         # A build file that builds a source path from a variable (CMake: ${FEATURE}.c) cannot find the renamed
         # file in the twin (an audio codec: c_feature_check(VLA) -> vla.c, but the twin has mod_0069.c)

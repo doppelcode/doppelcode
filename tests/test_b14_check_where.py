@@ -103,12 +103,12 @@ class _Base(unittest.TestCase):
 
 
 class Version(unittest.TestCase):
-    def test_the_version_is_b14(self):
-        self.assertEqual(__version__, "0.7.0b14")
+    def test_the_version_is_b15(self):
+        self.assertEqual(__version__, "0.7.0b15")
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             cli.main(["--version"])
-        self.assertEqual(out.getvalue().strip(), "DoppelCode 0.7.0b14")
+        self.assertEqual(out.getvalue().strip(), "DoppelCode 0.7.0b15")
 
 
 class LibraryWordInFolderName(_Base):
