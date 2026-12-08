@@ -1,8 +1,8 @@
 # Commercial License
 
-**Version:** 1.2
+**Version:** 1.3
 
-**Date:** 2026-12-07
+**Date:** 2026-12-08
 
 **Scope:** Who needs a paid license for DoppelCode, what it costs and how to get one
 
@@ -27,7 +27,7 @@ service), needs a commercial license.
 
 ## 2. Price
 
-DoppelCode Pro is $79 per user per year and includes commercial use and all Pro features. Launch price: $39 per user per year for licenses bought before 31 March 2027, and the launch price stays when you renew. Team packs: 5 seats for $299 per year, 10 seats for $549 per year (launch: $159 and $299). Every Pro feature can be tried free for 14 days, no card needed, and the trial is also the allowed evaluation at work. For a longer evaluation, e-mail us for an evaluation extension key. DoppelCode never contacts a server.
+DoppelCode Pro is $79 per user per year and includes commercial use and all Pro features. Launch price: $39 per user per year for licenses bought before 31 March 2027, and the launch price stays when you renew. Team packs: 5 seats for $299 per year, 10 seats for $549 per year (launch: $159 and $299). Every Pro feature can be tried free for 14 days, no card needed, and the trial is also the allowed evaluation at work. DoppelCode never contacts a server.
 
 Prices are in US dollars. Personal, education, research and other noncommercial use stays free.
 
