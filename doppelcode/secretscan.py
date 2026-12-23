@@ -50,8 +50,11 @@ _BEARER_RE = re.compile(r"(?<![\w-])Bearer\s+([A-Za-z0-9._~+/-]{20,}=*)")
 _CONN_RE = re.compile(r"(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]{1,20}://([^\s/:@'\"<>]+):([^\s/@'\"]+)@[^\s/'\"]+")
 _PLACEHOLDER_RE = re.compile(r"^(?:\$\{?\w*\}?|<[^>]*>|\*+|x+|%\w|\{\w*\}|password|passwd|pass|pwd|secret|changeme|"
                              r"example|\.\.\.)$", re.I)
-_ASSIGN_RE = re.compile(r"(?i)\b([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|auth[_-]?key|"
-                        r"access[_-]?key|private[_-]?key)[\w.-]*)[\"']?\s*[:=]\s*[\"']([^\s\"']{12,})[\"']")
+# A name is one whole run of [\w.-]. It is tried once, from its start, with one look ahead for the word: tried from
+# every place and every word in it, a long name took minutes. Group 1: the name from its first \w. Group 2: the value
+_ASSIGN_RE = re.compile(r"(?i)(?<![\w.-])[.-]*\b("
+                        r"(?=[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|auth[_-]?key|"
+                        r"access[_-]?key|private[_-]?key))[\w.-]*)[\"']?\s*[:=]\s*[\"']([^\s\"']{12,})[\"']")
 
 
 @dataclass

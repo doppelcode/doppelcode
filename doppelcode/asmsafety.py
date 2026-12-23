@@ -108,14 +108,27 @@ def in_dirs(rel: str, dirs: list[str]) -> bool:
 
 # -- the twin will not link ----------------------------------------------------------------------------------------
 
-_COMMENT_STRING_RE = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL)
+_LINE_STRING = r'//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
+_LINE_STRING_RE = re.compile(_LINE_STRING, re.DOTALL)
+_COMMENT_STRING_RE = re.compile(r"/\*.*?(?:(?P<end>\*/)|\Z)|" + _LINE_STRING, re.DOTALL)
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_DECLARED_RE = re.compile(r"(?<!\w)(\w+)\s*(\(|\[|$)")
+
+
+def _blank(text: str) -> str:
+    """The text with a space for each comment and string. A `/*` without an end is no comment, and then none after
+    it is one either: looking for the end again from each of them took minutes in a long file."""
+    def one(m: re.Match) -> str:
+        if m.group(0).startswith("/*") and not m.group("end"):
+            return "/*" + _LINE_STRING_RE.sub(" ", m.group(0)[2:])
+        return " "
+    return _COMMENT_STRING_RE.sub(one, text)
 
 
 def _top_level(text: str) -> list[tuple[str, str]]:
     """The file-scope statements of a C / C++ file (comments and strings removed), each with what ended it
     (';' or '{')."""
-    code = _COMMENT_STRING_RE.sub(" ", text)
+    code = _blank(text)
     code = re.sub(r"^[ \t]*#[^\n]*", " ", code, flags=re.MULTILINE)
     out: list[tuple[str, str]] = []
     depth, start = 0, 0
@@ -135,12 +148,18 @@ def _top_level(text: str) -> list[tuple[str, str]]:
 
 
 def _declared_name(stmt: str) -> str | None:
-    """The name a simple declaration declares: the identifier before '(' (a function), '[' or the end (a variable)."""
+    """The name a simple declaration declares: the identifier before '(' (a function), before one '[...]' that ends the
+    declaration, or at the end (a variable). Each word is tried once, so a very long one costs no time."""
     stmt = stmt.split("=", 1)[0].strip()
-    m = re.search(r"([A-Za-z_]\w*)\s*(\(|\[[^\]]*\]\s*$|$)", stmt)
-    if not m or "(*" in stmt:
+    if "(*" in stmt:
         return None
-    return m.group(1)
+    # a '[' after this place has its ']' at the very end
+    single = stmt.rfind("]", 0, len(stmt) - 1) if stmt.endswith("]") else len(stmt)
+    for m in _DECLARED_RE.finditer(stmt):
+        name = _IDENT_RE.search(m.group(1))
+        if name and (m.group(2) != "[" or m.start(2) > single):
+            return name.group(0)
+    return None
 
 
 def extern_and_defined(texts: list[str]) -> tuple[set[str], set[str]]:

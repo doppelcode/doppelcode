@@ -9,12 +9,13 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import asmsafety, pyparse, scriptcomments, secretscan, trust
+from . import asmsafety, pyparse, safewrite, scriptcomments, secretscan, trust
 from . import (aliascheck, analyze, commentkeep, declare, encodingfix, headers, languages, ledger, lexer, merge, pyharvest, secretconst,
                strhide, toolchains, withhold)
 from .languages import LANGUAGES, is_code
@@ -2207,11 +2208,10 @@ class Project:
             if not p.is_file() or p.is_symlink() or sha(p.read_bytes()) == want:
                 continue
             family = "python" if name.endswith(".py") else "c"
-            rx = r"^(K_(?:\d{1,3}_)?\d{4,})\s*=\s*(.+?)\s*$" if family == "python" else r"^#define (K_(?:\d{1,3}_)?\d{4,}) (.+?)\s*$"
             expected = (secretconst.python_twin_module(self._last_dummies(family)) if family == "python"
                         else secretconst.c_twin_header(self._last_dummies(family)))
-            got = dict(re.findall(rx, decode(p.read_bytes()), re.M))
-            plan_dummies = dict(re.findall(rx, expected, re.M))
+            got = _dummy_values(decode(p.read_bytes()), family)
+            plan_dummies = _dummy_values(expected, family)
             changed = sorted(a for a in set(got) | set(plan_dummies) if got.get(a) != plan_dummies.get(a))
             out += [f"secret value change requested: {a} (in {name}; ignored - the real value is in the vault)"
                     for a in changed] or [f"{name} was edited (ignored)"]
@@ -2311,8 +2311,107 @@ class Project:
             out = ABS_PATH_ID_RE.sub(lambda m: store.get(m.group(1), m.group(0)), out)
         return encode(out)
 
+    def _twin_folders(self) -> list[Path]:
+        """This project's twin, and the folder the next export writes to when the config names another one."""
+        out = [self.twin]
+        try:
+            following = self.export_target()
+        except DoppelError:                                     # the config names no usable folder: export stops too
+            return out
+        return out if following == out[0] else [*out, following]
+
+    def _refuse_in_twin(self, path: Path, linked: dict[str, set], option: str = "--to") -> None:
+        """``import --to`` and ``--preview`` write real names and the AI reads the twin: a place in a twin is refused,
+        as written and after links are followed. Every folder on the way is also compared by identity, so another
+        spelling of the twin (other case, a short name, a long-path prefix) is still the twin. The twin of another
+        project is known by its marker. A file that is a hard link to one of the twin's files is refused too; other
+        hard links are fine, backup and sync tools make them. ``linked``: the twin's files, filled here when they are
+        needed."""
+        no = f"{option}: refusing to write to {path}"
+        why = "the AI reads there, and import writes the real names. Use a folder outside the twin"
+        twins = self._twin_folders()
+        for way in (os.path.abspath(path), os.path.realpath(path)):
+            for p in (Path(way), *Path(way).parents):
+                for twin in twins:
+                    try:
+                        same = same_path(p, twin) or os.path.samefile(p, twin)
+                    except OSError:                             # a folder that does not exist yet
+                        same = False
+                    if same:
+                        raise DoppelError(f"{no}: it is in the twin folder {twin}; {why}")
+                if os.path.lexists(p / TWIN_MARKER):
+                    raise DoppelError(f"{no}: {p} is a twin folder (it holds {TWIN_MARKER}); {why}")
+        try:
+            st = os.stat(path)
+        except OSError:
+            return                                              # a new file
+        if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+            if "files" not in linked:
+                linked["files"] = {(s.st_dev, s.st_ino) for twin in twins if twin.is_dir()
+                                   for s in (f.stat() for f in twin.rglob("*") if f.is_file())}
+            if (st.st_dev, st.st_ino) in linked["files"]:
+                raise DoppelError(f"{no}: it is a hard link to a file of the twin; {why}")
+
+    def _refuse_above_twin(self, folder: Path) -> None:
+        """A folder that holds the twin is refused for ``import --to``, as ``--preview`` refuses it, also when no file
+        would reach the twin: from the twin the AI can often read the folders above. The folders above are compared by
+        identity too, so another spelling or a link is the same folder."""
+        for twin in self._twin_folders():
+            for way in (os.path.abspath(twin), os.path.realpath(twin)):
+                for p in Path(way).parents:
+                    try:
+                        same = same_path(p, folder) or os.path.samefile(p, folder)
+                    except OSError:                             # a folder that does not exist yet
+                        same = False
+                    if same:
+                        raise DoppelError(f"--to: refusing to write to {folder}: it holds the twin folder {twin}; from "
+                                          "there the AI can often read the folders above, and import writes the real "
+                                          "names. Use a folder that does not hold the twin")
+
+    def _write_outside_twin(self, dest: Path, data: bytes, linked: dict[str, set], option: str) -> None:
+        """One file of ``import --to`` or ``--preview``: checked, then written as a new file that is put in place, so
+        a link that is there already is replaced and never written through."""
+        self._refuse_in_twin(dest, linked, option)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        safewrite.write_new(dest, data)
+
+    def _check_to_folder(self, folder: Path, twin_data: dict[str, bytes], rtr: Translator,
+                         only: set[str] | None) -> set[str]:
+        """Before ``import --to`` writes anything: the folder, and the real place of every file it would write (a
+        link in the folder, or the twin below it, can lead there). One file in the twin refuses the whole import.
+        Returns the files checked."""
+        linked: dict[str, set] = {}
+        self._refuse_in_twin(folder, linked)
+        self._refuse_above_twin(folder)
+        checked: set[str] = set()
+        baseline = self.vault.baseline
+        by_twin = {b["twin"]: o for o, b in baseline.items()}
+        for twin_rel, data in twin_data.items():
+            orig_rel = by_twin.get(twin_rel)
+            if orig_rel is None:
+                orig_rel = rtr.path(twin_rel)
+                if self._new_file_risk(orig_rel):
+                    continue
+            elif baseline[orig_rel]["twin_sha"] == sha(data):
+                continue
+            if only is None or orig_rel in only:
+                self._refuse_in_twin(folder / orig_rel, linked)
+                checked.add(orig_rel)
+        return checked
+
+    def _write_to_folder(self, folder: Path, files: list[tuple[str, bytes]], checked: set[str]) -> None:
+        """The files of ``import --to``. ``--rename`` can give a new file another name while the import runs: such a
+        place is checked here, before the first file is written, so a refusal leaves nothing behind. Every place is
+        looked at once more right before it is written."""
+        linked: dict[str, set] = {}
+        for rel, _ in files:
+            if rel not in checked:
+                self._refuse_in_twin(folder / rel, linked)
+        for rel, data in files:
+            self._write_outside_twin(folder / rel, data, linked, "--to")
+
     def _preview_folder(self, folder: Path) -> Path:
-        """The folder for ``import --preview``: outside the project and the twin, and empty or an earlier
+        """The folder for ``import --preview``: outside the project and every twin, and empty or an earlier
         preview (recognised by its manifest), which is cleared."""
         dest = Path(folder).resolve()
         for name, other in (("project", self.root), ("twin", self.twin.resolve())):
@@ -2320,6 +2419,7 @@ class Project:
                 raise DoppelError(f"the preview folder must be outside the {name} folder: {dest}")
         if Path(folder).is_symlink():
             raise DoppelError(f"the preview folder is a link: {folder}")
+        self._refuse_in_twin(Path(folder), {}, "--preview")            # before an earlier preview is cleared
         if dest.exists():
             if not dest.is_dir():
                 raise DoppelError(f"the preview folder is a file: {dest}")
@@ -2347,6 +2447,9 @@ class Project:
             raise DoppelError(f"twin folder not found: {twin}")
         self._require_own_twin(twin, "imported")
         self._verify_snapshots()
+        current = self._twin_files()
+        # read once: what was checked is what is imported, also when the AI writes to the twin meanwhile
+        twin_data = {rel: path.read_bytes() for rel, path in current.items()}
         if preview is not None:
             if to is not None or dry_run or apply_deletes:
                 raise DoppelError("--preview cannot be combined with --to, --dry-run or --apply-deletes")
@@ -2355,6 +2458,8 @@ class Project:
             preview = self._preview_folder(preview)
         writes = to is None and not dry_run and preview is None       # the project, the twin and the vault
         rtr = self.reverse_translator()
+        checked = self._check_to_folder(Path(to), twin_data, rtr, only) if to is not None else set()
+        to_write: list[tuple[str, bytes]] = []                         # --to: written when every file is ready
         baseline = self.vault.baseline
         by_twin = {b["twin"]: o for o, b in baseline.items()}
         known_idents = set(self.vault.data["twin_idents"])
@@ -2363,7 +2468,6 @@ class Project:
         report = ImportReport()
         if preview is not None:
             report.preview_dir = str(preview)
-        current = self._twin_files()
         renames = dict(renames or {})
         accepted = set() if accept is True or not accept else set(accept)
         aliases = {a: o for o, a in self.vault.words.items()}
@@ -2380,7 +2484,7 @@ class Project:
 
         report.unsafe = list(self.twin_unsafe)
         for twin_rel, path in current.items():
-            data = path.read_bytes()
+            data = twin_data[twin_rel]
             twin_sha = disk_sha = sha(data)
             orig_rel = by_twin.get(twin_rel)
             if orig_rel is not None and baseline[orig_rel]["twin_sha"] == twin_sha:
@@ -2459,9 +2563,7 @@ class Project:
                     report.encoding_kept.append(note)
             if to is not None:  # review folder: just write the AI version
                 if not dry_run:
-                    dest = dest_root / orig_rel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(restored)
+                    to_write.append((orig_rel, restored))
                 continue
 
             # Apply the AI's change to the original as a 3-way merge:
@@ -2501,6 +2603,7 @@ class Project:
                 known_idents.update(t.text for t in lexer.tokenize(decode(data), mode)
                                     if t.kind == lexer.IDENT)
 
+        self._write_to_folder(dest_root, to_write, checked)
         for twin_rel, orig_rel in by_twin.items():
             if twin_rel in current or (only is not None and orig_rel not in only):
                 continue
@@ -2517,7 +2620,7 @@ class Project:
                         "renames": renames, "accept": True if accept is True else sorted(accepted),
                         "files": report.preview_files, "refused": report.refused, "deleted": report.deleted,
                         "blocked": report.blocked}
-            (preview / PREVIEW_MANIFEST).write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+            safewrite.write_text(preview / PREVIEW_MANIFEST, json.dumps(manifest, indent=1))
             return report
         if report.refused and not dry_run:
             report.review_file = str(self._write_alias_review(report))
@@ -2535,8 +2638,7 @@ class Project:
         dest = (folder / name).resolve()
         if folder not in dest.parents:
             raise DoppelError(f"refusing to write {name}: outside the preview folder")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(merged)
+        self._write_outside_twin(dest, merged, {}, "--preview")
         status = ("conflict" if result in ("conflict", "nomerge") else "merged" if result == "merged"
                   else "new" if is_new else "changed")
         report.preview_files.append({"file": orig_rel, "twin": twin_rel, "status": status, "preview": name,
@@ -3317,8 +3419,22 @@ SCRIPT_EXTENSIONS = (".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl", ".pm", ".awk
 _CMAKE_TARGET_RE = re.compile(r"\badd_(?:library|executable)\s*\(\s*([A-Za-z_][\w.+\-]*)", re.I)
 _COMPUTED_PATH_RE = re.compile(r"\$\{[A-Za-z_]\w*\}[\w.-]*\.(?:c|cc|cpp|cxx|h|hpp|hh|in|cmake|py)\b"
                                r"|\$\([A-Za-z_]\w*\)[\w.-]*\.(?:c|cc|cpp|cxx|h|hpp)\b")
-_PASTE_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+\w+\(([^)]*)\)((?:[^\n]*\\\r?\n)*[^\n]*)", re.M)
-_PASTE_CHAIN_RE = re.compile(r"\w+(?:[ \t]*##[ \t]*\w+)+")
+# Group 2, the macro's text, is None when no ')' follows up to the end of the file: then no later macro has one either,
+# and the match takes the rest. Looking for it again from every macro took minutes in a long file.
+_PASTE_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+\w+\(([^)]*)(?:\)((?:[^\n]*\\\r?\n)*[^\n]*)|\Z)", re.M)
+_PASTE_CHAIN_RE = re.compile(r"(?<!\w)\w+(?:[ \t]*##[ \t]*\w+)+")      # from the start of a word only: a long word is slow
+
+
+def _dummy_values(text: str, family: str) -> dict[str, str]:
+    """alias -> value in a twin's file of dummy secrets. A value goes to the last non-blank of its line, found in one
+    step: tried from every place, a long row of blanks took minutes."""
+    rx = r"^(K_(?:\d{1,3}_)?\d{4,})\s*=\s*(.(?:.*\S)?)" if family == "python" else r"^#define (K_(?:\d{1,3}_)?\d{4,}) (.(?:.*\S)?)"
+    return dict(re.findall(rx, text, re.M))
+
+
+def _paste_defines(src: str) -> list[re.Match]:
+    """The function-like macros of a C / C++ file: group 1 the parameters, group 2 the text."""
+    return [m for m in _PASTE_DEFINE_RE.finditer(src) if m.group(2) is not None]
 
 
 def _pasted_aliases(files, active: dict[str, str]) -> dict[str, str]:
@@ -3333,7 +3449,7 @@ def _pasted_aliases(files, active: dict[str, str]) -> dict[str, str]:
         idents |= set(re.findall(r"[A-Za-z_]\w*", src))      # arguments are written in any file
         if "##" not in src:
             continue
-        for m in _PASTE_DEFINE_RE.finditer(src):
+        for m in _paste_defines(src):
             params = {x.strip() for x in m.group(1).split(",")}
             for c in _PASTE_CHAIN_RE.finditer(m.group(2)):
                 slots = [(x in params, x) for x in re.split(r"[ \t]*##[ \t]*", c.group(0))]

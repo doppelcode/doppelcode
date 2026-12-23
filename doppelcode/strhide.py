@@ -20,7 +20,8 @@ LIT_RE = re.compile(r'(?P<pre>(?:u8|[LuUfFrRbB]{1,2}|\$+@?|@\$*)?)(?P<q>"""|\'\'
                     re.S)
 _LEGACY_LIT_RE = re.compile(r'(?P<pre>(?:u8|[LuUfFrRbB]{1,2}|\$+@?|@\$*)?)(?P<q>["\'`])(?P<body>.*)(?P=q)\Z', re.S)
 _ESC = r"\\(?:[0-7]{1,3}|x[0-9A-Fa-f]+|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)"
-_FLAGS = r"[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?"
+# the flags take every leading 0, so a width never starts with one: a long row of zeros was split in every way
+_FLAGS = r"[-+ #0]*(?:\*|(?!0)\d+)?(?:\.(?:\*|\d+))?"
 _CONV = r"(?:hh|h|ll|l|L|z|j|t|I64|I32|I)?[diouxXeEfgGcspnaA]"
 # 0.7.0b10: a positional (Java / C: %1$d) or named (Python: %(rate)d, logging's %(asctime)s) specifier, a lone
 # '%' with its flags at the very end of a literal (C: "Total: %" PRIu64), and a JavaScript template field
@@ -33,11 +34,14 @@ SPEC_RE = re.compile(_ESC + r"|%%|%(?:\d+\$|\([^()\n]*\))?" + _FLAGS + _CONV
 # what 0.7.0b9 and older kept: placeholders in twins exported by them must still read as untouched
 _LEGACY_SPEC_RE = re.compile(_ESC + r"|%%|%" + _FLAGS + _CONV + r"|\{\{|\}\}|\{[^{}\n]*\}", re.S)
 _WORD_RE = re.compile(r"[^\W\d_]{2,}")     # "F1", "Hz", "dB" are words too
+_BRACE_RE = re.compile(r"[{}]")
 
 
 # File and folder names in strings ("InputFiles//", "rec_01.dat", "data/out.bin", "C:\\x\\y.wav") get
 # file-shaped aliases instead of str_ ids, so the twin program still finds its (renamed) data files.
-_PATH_BODY_RE = re.compile(r"(?:[A-Za-z]:)?(?:\.{1,2}|[\w.\-]+)?(?:(?:/|\\\\)+(?:\.{1,2}|[\w.\-]+)?)*")
+# Used with fullmatch. One separator per round, never a repeat in a repeat: a long row of slashes in a string
+# (a printed separator line) could be split in countless ways, and export did not end.
+_PATH_BODY_RE = re.compile(r"(?:[A-Za-z]:)?[\w.\-]*(?:(?:/|\\\\)[\w.\-]*)*")
 _EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,5}$")
 _PATH_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -90,7 +94,8 @@ def is_module_specifier(prev: str, prev2: str) -> bool:
 def should_hide(body: str) -> bool:
     if re.fullmatch(r"__\w+__", body):            # "__main__", "__init__": runtime names, not text
         return False
-    if re.fullmatch(r"[vV]?\d+(?:\.\d+)+(?:[-+.~][0-9A-Za-z]+)*", body):
+    # ".1" fits both repeats, so the second one never starts with it: a long row was split at every place
+    if re.fullmatch(r"[vV]?\d+\.\d+(?:\.\d+(?=[-+.~]|\Z))*(?!\.\d+(?:[-+.~]|\Z))(?:[-+.~][0-9A-Za-z]+)*", body):
         return False                              # "8.23.1-DEV": a version, read back by build scripts (a large C project)
     return bool(_WORD_RE.search(SPEC_RE.sub(" ", body)))
 
@@ -100,11 +105,25 @@ def is_raw(pre: str) -> bool:
     return "r" in pre.lower() or "@" in pre
 
 
+def _brace_ends(body: str) -> dict[int, int]:
+    """The place of each '{' that has an end -> the place of its '}'. Read once for the whole body: looking for the
+    end again from every '{' took minutes in a long string of '{' without one."""
+    ends: dict[int, int] = {}
+    waiting: list[int] = []
+    for m in _BRACE_RE.finditer(body):
+        if m.group() == "{":
+            waiting.append(m.start())
+        elif waiting:
+            ends[waiting.pop()] = m.start()
+    return ends
+
+
 def _spec_tokens(body: str, legacy: bool = False):
     """The specifiers, escapes, '{{' / '}}' and {fields} of a body, in order. A field is matched with its
     nested braces: f"{header:{width}}" and f"{name + f'_{n}'}" are one field each (an audio codec's scripts). A
     JavaScript template field keeps its '$' (`${x}`). ``legacy``: as 0.7.0b9 and older read it."""
     spec_re = _LEGACY_SPEC_RE if legacy else SPEC_RE
+    ends = _brace_ends(body)
     i, n = 0, len(body)
     while i < n:
         if body.startswith(("{{", "}}"), i):
@@ -114,18 +133,9 @@ def _spec_tokens(body: str, legacy: bool = False):
         dollar = not legacy and body.startswith("${", i)
         if body[i] == "{" or dollar:
             k = i + 1 if dollar else i
-            depth, j = 0, k
-            while j < n:
-                if body[j] == "{":
-                    depth += 1
-                elif body[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                j += 1
-            if j < n:
-                yield body[i:j + 1]
-                i = j + 1
+            if k in ends:
+                yield body[i:ends[k] + 1]
+                i = ends[k] + 1
                 continue
             i = k + 1                                    # an unbalanced '{': text
             continue

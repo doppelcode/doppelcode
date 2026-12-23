@@ -33,7 +33,8 @@ TWIN_NOTE = "DoppelCode: twin-only dummy values. Real values stay on the owner's
 TEXT_NUM_RE = re.compile(r"(?<![\w.])(?:0[xX][0-9a-fA-F]+|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)(?![\d.])")
 # Format specifications are never numbers of the program: printf "%.2f" "%-8.3lf" "%5d",
 # Python / C++ std::format "{:.2f}" "{0:>8.3f}" "{value:.1%}".
-PRINTF_SPEC_RE = re.compile(r"%[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|L|q|j|z|t|I64|I32)?"
+# The flags take every leading 0, so a width never starts with one (a long row of zeros was split in every way).
+PRINTF_SPEC_RE = re.compile(r"%[-+ #0']*(?:(?!0)\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|L|q|j|z|t|I64|I32)?"
                             r"[diouxXeEfFgGaAcspn%]")
 # A replacement field's format spec (Python str.format / f-string, C++ std::format): only the part after
 # ':' is protected, and only when it follows the spec grammar and either ends in a presentation type or
@@ -69,7 +70,7 @@ def num_value(text: str) -> float | None:
             return None
     if t[-1:] in "jJ":
         return None
-    t = re.sub(r"[uUlLfF]+$", "", t)
+    t = re.sub(r"(?<![uUlLfF])[uUlLfF]+$", "", t)          # from the start of the row only: a long row is slow
     try:
         if re.fullmatch(r"0[0-7]+", t):
             return float(int(t, 8))
@@ -510,6 +511,16 @@ def telltale_hits(toks) -> list[tuple[int, str]]:
     return hits
 
 
+_NAME_BEFORE_RE = re.compile(r"\s*=\s*(?:(?:\][^\]]*\[)+\s*)?(\w+)")
+
+
+def name_before(src: str) -> str | None:
+    """The name before `[..][..] =` at the end of ``src``. Read backwards from the end: a search from the front tried
+    every word of a long file, for each table again."""
+    m = _NAME_BEFORE_RE.match(src[::-1])
+    return m.group(1)[::-1] if m else None
+
+
 def suggest(src: str, rel: str, lang: str) -> list[Candidate]:
     toks = _tokens_with_offsets(src, lang)
     sig = [(t, pos, line) for t, pos, line in toks if t.kind not in (lexer.WS, lexer.NEWLINE, lexer.COMMENT)]
@@ -550,20 +561,21 @@ def suggest(src: str, rel: str, lang: str) -> list[Candidate]:
     tables: list[tuple[int, int]] = []           # line spans of tables: their elements are not listed one by one
     if lang in ("c", "cpp"):
         hinted = {t.text for t, _, _ in toks if t.kind == lexer.IDENT and any(h in t.text.lower() for h in HINT_WORDS)}
+        lines = src.splitlines()
+        named: dict[int, str | None] = {}        # line -> its first such name; each line is read once
         for site in c_secrets(src, rel, lang, hinted, set(), propagate=False).sites:
             v = num_value(site.text) if site.kind == "scalar" else None
             if site.kind == "scalar" and v not in COMMON:
-                name = next((n for n in hinted if re.search(r"\b%s\b" % re.escape(n),
-                                                            src.splitlines()[site.line - 1])), None)
-                add(site.line, site.text, "name suggests a tuned value", name)
+                if site.line not in named:
+                    named[site.line] = next((w for w in re.findall(r"\w+", lines[site.line - 1]) if w in hinted), None)
+                add(site.line, site.text, "name suggests a tuned value", named[site.line])
         every = {t.text for t, _, _ in toks if t.kind == lexer.IDENT}
         for site in c_secrets(src, rel, lang, every, set(), propagate=False).sites:
             if site.kind == "array":
                 tables.append((site.line, site.line + site.text.count("\n")))
             if site.kind == "array" and (site.count >= 8 or _telling_small_table(site.text, lang)):
-                name = re.findall(r"(\w+)\s*(?:\[[^\]]*\])*\s*=\s*$", src[:site.start])
                 add(site.line, f"table of {site.count} numbers",
-                    "coefficient table" if site.count >= 8 else "small table", name[-1] if name else None)
+                    "coefficient table" if site.count >= 8 else "small table", name_before(src[:site.start]))
     if lang == "python":
         try:
             tree = pyparse.parse(src)

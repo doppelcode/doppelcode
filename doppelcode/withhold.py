@@ -28,13 +28,59 @@ STUB_RE = re.compile(
     r"|\.\.\.  # cobf: body withheld \((B_(?:\d{1,3}_)?\d{4,})\)"                     # cobf 0.5.0 twins
     r"|\{ /\* (?:doppel|cobf): body withheld \((B_(?:\d{1,3}_)?\d{4,})\) \*/(?: (?:return|throw)\b[^;]*;)? \}")
 
-_NOT_TYPE = re.compile(r"\b(?:static|extern|inline|__inline|__inline__|__forceinline|_Noreturn|virtual|explicit|"
-                       r"constexpr|consteval|friend|register|__declspec\s*\([^)]*\)|"
-                       r"__attribute__\s*\(\(.*?\)\))\s*|\[\[.*?\]\]\s*|template\s*<[^{};]*?>\s*")
+# What stands before a return type and is no part of it: a word, or one of four forms with an end (see cut_not_type)
+_NOT_TYPE_RE = re.compile(r"\b(?:static|extern|inline|__inline|__inline__|__forceinline|_Noreturn|virtual|explicit|"
+                          r"constexpr|consteval|friend|register)|\b__declspec\s*(?P<declspec>\()|"
+                          r"\b__attribute__\s*(?P<attribute>\(\()|(?P<brackets>\[\[)|template\s*(?P<template><)")
+_ENDS = {"declspec": ")", "attribute": "))", "brackets": "]]"}
+_TEMPLATE_ARGS_RE = re.compile(r"[^{};>]*")
+_SPACES_RE = re.compile(r"\s*")
 
 
 def _id(m: re.Match) -> str:
     return next(g for g in m.groups() if g)
+
+
+def cut_not_type(text: str) -> str:
+    """``text`` (one line) without `static`, `__declspec(...)`, `__attribute__((...))`, `[[...]]`, `template <...>` and
+    the like. Each form goes to its first end. One without an end stays, and the search goes on one character later.
+    Where the last end is, and where a template's '>' was looked for in vain, is remembered: looking again from every
+    opening took minutes in a long row of openings."""
+    last = {form: text.rfind(end) for form, end in _ENDS.items()}
+    no_template_end = -1                                # no '>' from the last opening that failed up to this place
+    out: list[str] = []
+    done = pos = 0
+    while m := _NOT_TYPE_RE.search(text, pos):
+        form, start = m.lastgroup, m.end()
+        end = -1
+        if form is None:                                # a word
+            end = start
+        elif form == "template":
+            if start > no_template_end:
+                stop = _TEMPLATE_ARGS_RE.match(text, start).end()
+                if text.startswith(">", stop):
+                    end = stop + 1
+                else:
+                    no_template_end = stop              # one of '{', '}', ';' or the end of the text
+        elif start <= last[form]:
+            end = text.find(_ENDS[form], start) + len(_ENDS[form])
+        if end < 0:
+            pos = m.start() + 1
+            continue
+        out.append(text[done:m.start()])
+        done = pos = _SPACES_RE.match(text, end).end()
+    return "".join(out) + text[done:]
+
+
+# `Class::`, `ns ::`, `T<int>::`, one or more in a row, written backwards
+_QUALIFIER_RE = re.compile(r"(?:\s*::(?:\s*>[^<>]*<)?\s*\w+)+")
+
+
+def cut_qualifier(text: str) -> str:
+    """``text`` without the `Class::` / `ns::` at its end. Read backwards from the end, where there is one way only:
+    a search from the front began again at every character, and a very long type did not end."""
+    m = _QUALIFIER_RE.match(text[::-1])
+    return text[:len(text) - m.end()] if m else text
 
 
 def return_type(src: str, body_start: int, symbol: str) -> str | None:
@@ -48,9 +94,8 @@ def return_type(src: str, body_start: int, symbol: str) -> str | None:
     before = head[:hits[-1].start()]
     cut = max([before.rfind(c) + len(c) for c in (";", "}", "{", "*/") if c in before] + [0])
     lines = [ln.split("//")[0] for ln in before[cut:].splitlines() if not ln.strip().startswith("#")]
-    text = _NOT_TYPE.sub("", " ".join(lines))
-    text = re.sub(r"(?:\w+\s*(?:<[^<>]*>)?\s*::\s*)+$", "", text.strip())   # Class:: / ns:: before the name
-    text = " ".join(text.split())
+    text = cut_not_type(" ".join(lines))
+    text = " ".join(cut_qualifier(text.strip()).split())
     if "(" in text or "[" in text or text.endswith("~"):
         return None if "(" in text or "[" in text else ""
     return text

@@ -1,3 +1,3 @@
 """DoppelCode - a private twin of a code project for working with AI agents."""
 
-__version__ = "0.7.0b15"
+__version__ = "0.7.0b15.post1"

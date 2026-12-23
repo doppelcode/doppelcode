@@ -1,7 +1,7 @@
 # Security Policy
 
-**Version:** 1.2
-**Date:** 2026-12-07
+**Version:** 1.3
+**Date:** 2026-12-23
 **Scope:** How to report a leak or another security problem in DoppelCode privately, and which versions get fixes
 
 ---
@@ -27,7 +27,14 @@
 
 ## 2. Supported Versions
 
-Only the latest release gets security fixes. Users of 0.7.0b14 or older should upgrade to 0.7.0b15 or later.
+Only the latest release gets security fixes. Users of 0.7.0b15 or older should upgrade to 0.7.0b15.post1 or later.
+
+**Known limit:** a source file can still keep DoppelCode busy for a very long time, for example one with tens of
+thousands of password-like entries, a C or C++ file with thousands of number tables, or a large file that is damaged or
+not real code. There is no limit on the size of a file. The same can happen with a project config that you did not
+write. Be careful with files from others and with files an AI wrote into the twin. If a command does not end, stop
+it with Ctrl+C, look for such a file in the project or in the twin and remove it. A file of the project can be added to
+`ignore` in `.doppel/config.json` instead.
 
 ## 3. How to Report
 

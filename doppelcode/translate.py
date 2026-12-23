@@ -14,7 +14,9 @@ WORD_RE = re.compile(r"\w+")
 _NAME_LIST_RE = re.compile(r"\s*[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+\s*")
 _DOTTED_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 # 0.7.0b12: a Python named %-specifier ("%(rate)d"); its key names a dict key, a keyword argument or a local
-_NAMED_SPEC_RE = re.compile(r"(?<!%)(%\()([A-Za-z_]\w*)(?=\)[-+ #0]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[diouxXeEfFgGcrsa])")
+# (the flags take every leading 0, so a width never starts with one: a long row of zeros was split in every way)
+_NAMED_SPEC_RE = re.compile(r"(?<!%)(%\()([A-Za-z_]\w*)"
+                            r"(?=\)[-+ #0]*(?:\*|(?!0)\d+)?(?:\.(?:\*|\d+))?[diouxXeEfFgGcrsa])")
 COINED_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]+_(?:\d{1,3}_)?\d{4,})(?!\d)")
 # Hidden comments: the twin holds "// cmt_0007" or "/* cmt_0007 */"; the vault holds the text.
 _FIELD_IDENT_RE = re.compile(r"(?<![\w$])[A-Za-z_]\w*")

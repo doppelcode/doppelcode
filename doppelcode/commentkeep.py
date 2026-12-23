@@ -14,8 +14,8 @@ import re
 _ID = r"cmt_(?:\d{1,3}_)?\d{4,}"
 # A line that is only a placeholder comment: // cmt_0001, /* cmt_0001 */, # cmt_0001
 COMMENT_LINE_RE = re.compile(rf"^[ \t]*(?://[ \t]*{_ID}|/\*[ \t]*{_ID}[ \t]*\*/|#[ \t]*{_ID})[ \t]*$")
-# A placeholder comment at the end of a code line
-TRAILING_RE = re.compile(rf"[ \t]*(?://[ \t]*{_ID}|/\*[ \t]*{_ID}[ \t]*\*/)[ \t]*$")
+# A placeholder comment at the end of a code line, with all blanks before it (tried once per row of blanks)
+TRAILING_RE = re.compile(rf"(?<![ \t])[ \t]*(?://[ \t]*{_ID}|/\*[ \t]*{_ID}[ \t]*\*/)[ \t]*$")
 
 
 def _norm(line: str) -> str:
