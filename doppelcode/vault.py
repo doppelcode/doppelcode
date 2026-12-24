@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
+
+from . import safewrite
 
 FORMAT = 1
 
@@ -135,6 +136,4 @@ class Vault:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         from .config import ensure_state_ignore
         ensure_state_ignore(self.path.parent)      # the vault stays out of version control
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
+        safewrite.write_text(self.path, json.dumps(self.data, indent=1, sort_keys=True) + "\n")

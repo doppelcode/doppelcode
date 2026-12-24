@@ -16,7 +16,8 @@ import json
 import os
 from pathlib import Path
 
-from .config import _user_state_home, project_id
+from . import places, safewrite
+from .config import _user_state_home, project_id, project_id_of_text
 
 TOOL_KEYS = ("compiler", "cxx_compiler", "javac", "csc", "node", "compile_flags", "include_dirs")
 PATH_KEYS = ("compiler", "cxx_compiler", "javac", "csc", "node")
@@ -40,15 +41,17 @@ def _save(data: dict) -> None:
         f.parent.mkdir(parents=True)
         if os.name != "nt":
             os.chmod(f.parent, 0o700)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    if os.name != "nt":
-        os.chmod(tmp, 0o600)
-    tmp.replace(f)
+    safewrite.write_text(f, json.dumps(data, indent=1, sort_keys=True) + "\n", private=True)
 
 
 def _entry(data: dict, root: Path) -> dict:
     return data.setdefault("projects", {}).setdefault(project_id(root), {})
+
+
+def known_project(root: str) -> bool:
+    """The user exported or confirmed the project with this stored path on this computer. The folder is not looked
+    up."""
+    return project_id_of_text(root) in _load().get("projects", {})
 
 
 def _norm(p: Path | str) -> str:
@@ -74,7 +77,7 @@ def check_tool_paths(values: dict) -> None:
         if v is None:
             continue
         s = str(v)
-        if s.startswith(("\\\\", "//")) or not Path(os.path.expanduser(s)).is_absolute():
+        if not places.local_name(s):
             raise DoppelError(f'"{k}": {s} in .doppel/config.json must be an absolute path on this computer '
                               "(not a relative or network path)")
 
@@ -120,8 +123,9 @@ def confirm(root: Path) -> list[str]:
     """``doppel trust``: confirms the tools and flags the project config names now, and the twin folder the config
     or the vault names now. Returns what was confirmed (for the user to read)."""
     from .config import load_config
-    from .project import Project
+    from .project import Project, look_at_state
     root = Path(root).resolve()
+    look_at_state(root)
     cfg = load_config(root)
     values = tool_values(cfg)
     check_tool_paths(values)

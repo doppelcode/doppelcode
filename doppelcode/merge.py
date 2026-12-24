@@ -80,7 +80,7 @@ def merge3(ours: bytes, base: bytes | None, theirs: bytes, label: str = "file") 
         proc = subprocess.run(
             [git, "merge-file", "-p", "-L", f"{label} (original)", "-L", f"{label} (last sync)",
              "-L", f"{label} (AI)", *paths],
-            capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            cwd=tmp, capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode == 0:
         return "merged", _restyle(proc.stdout, ours)
     if 0 < proc.returncode < 128:

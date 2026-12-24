@@ -77,6 +77,7 @@ def read_set(file: str | Path) -> list[tuple[int, Path]]:
     members = data.get("members") if isinstance(data, dict) else None
     if not isinstance(members, list) or not members:
         raise _error(f"the set file {file} names no members")
+    from . import places, trust
     out: list[tuple[int, Path]] = []
     for m in members:
         n, root = (m.get("n"), m.get("root")) if isinstance(m, dict) else (None, None)
@@ -84,7 +85,14 @@ def read_set(file: str | Path) -> list[tuple[int, Path]]:
             raise _error(f"the set file {file}: every member needs a number n (1 or more) and a root folder")
         if any(n == k for k, _ in out):
             raise _error(f"the set file {file}: project_{n} is named twice")
-        p = Path(root)
+        try:
+            p = places.recorded(root, base=Path.cwd())
+        except places.NotHere:                          # only a project the user exported or confirmed here
+            if not trust.known_project(root):
+                shown = places.one_line(root)
+                raise _error(f"project_{n}: {shown} is not on this computer, and it was not exported or confirmed "
+                             f"here. If it is your project, run once: doppel trust \"{shown}\"") from None
+            p = Path(root)
         if not p.is_dir():
             raise _error(f"project_{n}: project folder not found: {root}")
         out.append((n, p))
@@ -135,6 +143,8 @@ class SetTranslator:
             budget = _WORDS_TOTAL
             try:
                 twin = Path(mem.pt.project.twin).resolve()
+                mem.pt.project.require_a_twin(twin, "read")
+                mem.pt.project.look_at_twin(twin)             # a link to another place in it: no words from there
                 entries = list(mem.pt.project.vault.baseline.values())[:_WORDS_FILES]
             except Exception:
                 twin, entries = None, []

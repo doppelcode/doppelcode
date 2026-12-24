@@ -37,10 +37,15 @@ def _put(tmp: Path, path: Path, write) -> None:
                 pass
 
 
-def write_text(path: Path, text: str) -> None:
+def write_text(path: Path, text: str, private: bool = False) -> None:
+    """``private``: only the user can read the file (Linux and macOS)."""
     path = Path(path)
-    _put(path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"), path,
-         lambda tmp: tmp.write_text(text, encoding="utf-8"))
+
+    def write(tmp: Path) -> None:
+        tmp.write_text(text, encoding="utf-8")
+        if private and os.name != "nt":
+            os.chmod(tmp, 0o600)
+    _put(path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"), path, write)
 
 
 def write_new(path: Path, data: bytes) -> None:

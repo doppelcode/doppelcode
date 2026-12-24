@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import languages, ledger, references, secretscan, strhide
 from .trust import which as _which      # b13: the search path only, never the current folder
@@ -252,7 +253,7 @@ class PromptTranslator:
         if not git:
             return ""
         with contextlib.suppress(Exception):
-            r = subprocess.run([git, "config", "user.name"], cwd=self.project.root, capture_output=True, text=True,
+            r = subprocess.run([git, "config", "user.name"], cwd=Path.home(), capture_output=True, text=True,
                                timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return r.stdout.strip() if r.returncode == 0 else ""
         return ""
@@ -291,7 +292,7 @@ class PromptTranslator:
         missing = False
         if rel not in self.orig_dirs:                 # a folder the twin has: not a leak
             with contextlib.suppress(OSError, ValueError):
-                missing = (self.project.root / rel).exists()    # in the project, but not in the twin
+                missing = self.project.has(rel)       # in the project, but not in the twin
         return lead + sep.join(out) + trail, missing
 
     @staticmethod
@@ -427,6 +428,8 @@ class PromptTranslator:
         first: tuple[str, int] = ("", 0)
         word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
         for rel in sorted(self.paths):
+            if self.project.left_out(rel):
+                continue
             p = self.project.root / rel
             try:
                 src = p.read_bytes().decode("utf-8", errors="replace")

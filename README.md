@@ -7,9 +7,9 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b15.post1 (public beta)
+**Version:** 0.7.0b15.post2 (public beta)
 
-**Date:** 2026-12-23
+**Date:** 2026-12-24
 
 DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
 writes a **twin** of your project: the same code with your names and file names replaced by placeholders.
@@ -43,7 +43,7 @@ What the AI sees, and what it does not:
 ## Quick Start (5 minutes)
 
 ```
-pip install doppelcode                           # installs the doppel command (or: python -m doppelcode ...)
+pip install doppelcode                           # installs the doppel command
 pip install .                                    # or: install from source, in a clone of this repo
 doppel init   path/to/project                    # optional: writes .doppel/config.json with the defaults
 doppel export path/to/project --out path/to/twin # writes the twin
@@ -52,8 +52,13 @@ doppel export path/to/project --out path/to/twin # writes the twin
 On Windows, pip may say *The script doppel.exe is installed in '...\Scripts' which is not on PATH*. Then
 `doppel` is not found: add that folder to your user `Path` (Settings > System > About > Advanced system
 settings > Environment Variables; open a new terminal afterwards), or run every command as
-`py -m doppelcode ...` instead of `doppel ...`. The editor extension uses `py -m doppelcode` by itself
-when `doppel` is not found.
+`py -P -m doppelcode ...` instead of `doppel ...`. The editor extension starts DoppelCode through
+Python by itself when `doppel` is not found.
+
+On every system: use `doppel ...`, or else `python -P -m doppelcode ...`. Keep the `-P`: without it Python looks
+first in the folder you stand in, so a file there can run in place of one of Python's own. DoppelCode takes that folder
+off the list when it starts, but what Python loads before that (for example from a file `types.py`) and a folder named
+`doppelcode` are still taken from there.
 
 1. Open **the twin folder, not the original**, in your coding agent or editor
    (or paste it into a chat). The twin has an `AGENTS.md` / `CLAUDE.md` that tells the agent the rules.
@@ -141,14 +146,14 @@ works with it.
 ## Workflow
 
 ```
-python -m doppelcode init   <project>            # optional: write .doppel/config.json to tune policies
-python -m doppelcode export <project> [--out DIR] # create/refresh the twin (default <parent>/twin_<hash>)
+doppel init   <project>            # optional: write .doppel/config.json to tune policies
+doppel export <project> [--out DIR] # create/refresh the twin (default <parent>/twin_<hash>)
    ... point the AI agent at the twin folder, let it edit ...
-python -m doppelcode import <project>             # merge the AI's changes into the original
-python -m doppelcode check  <project> --objects   # round trip, leak scan, compile + machine-code compare
-python -m doppelcode lookup <project> fn_0005     # translate a name either way
-python -m doppelcode translate <project> --to-twin      # a request to the AI, in real names (stdin)
-python -m doppelcode translate <project> --to-original  # the AI's reply, back to the real names
+doppel import <project>             # merge the AI's changes into the original
+doppel check  <project> --objects   # round trip, leak scan, compile + machine-code compare
+doppel lookup <project> fn_0005     # translate a name either way
+doppel translate <project> --to-twin      # a request to the AI, in real names (stdin)
+doppel translate <project> --to-original  # the AI's reply, back to the real names
 ```
 
 `import` performs a 3-way merge per file: the AI's changes are applied even if you edited the
@@ -220,9 +225,9 @@ The vault also records the project's own path:
 ### Review before applying (`--preview`)
 
 ```
-python -m doppelcode import <project> --preview DIR                        # see what import would write
-python -m doppelcode import <project> --from-preview DIR                   # apply all of it
-python -m doppelcode import <project> --from-preview DIR --only src/a.c    # or one file
+doppel import <project> --preview DIR                        # see what import would write
+doppel import <project> --from-preview DIR                   # apply all of it
+doppel import <project> --from-preview DIR --only src/a.c    # or one file
 ```
 
 `--preview DIR` runs the whole import, 3-way merge included, but writes the result to `DIR` at the same
@@ -239,9 +244,9 @@ its review view.
 ### Rejecting the AI's changes (`--discard`, 0.7.0b12)
 
 ```
-python -m doppelcode import <project> --discard --dry-run          # list what would change
-python -m doppelcode import <project> --discard                    # every change in the twin
-python -m doppelcode import <project> --discard --only src/a.c     # one file (project or twin path; repeat)
+doppel import <project> --discard --dry-run          # list what would change
+doppel import <project> --discard                    # every change in the twin
+doppel import <project> --discard --only src/a.c     # one file (project or twin path; repeat)
 ```
 
 The twin goes back to how export wrote it (`.doppel/twin_base`): a file the AI changed or deleted gets that copy
@@ -261,10 +266,10 @@ saving the file again with one style, is not a change; changed lines take the or
 ### Writing to the AI in real names (`translate`)
 
 ```
-python -m doppelcode translate <project> --to-twin     [--text TEXT | --file FILE] [--json]
-python -m doppelcode translate <project> --to-original [--text TEXT | --file FILE] [--json]
-python -m doppelcode translate <project> --to-original --stream     # a filter: stdin -> stdout, line by line
-python -m doppelcode translate --set SET_FILE --to-twin  [--choose NAME=N] [--prefer N]   # 0.7.0b14
+doppel translate <project> --to-twin     [--text TEXT | --file FILE] [--json]
+doppel translate <project> --to-original [--text TEXT | --file FILE] [--json]
+doppel translate <project> --to-original --stream     # a filter: stdin -> stdout, line by line
+doppel translate --set SET_FILE --to-twin  [--choose NAME=N] [--prefer N]   # 0.7.0b14
 ```
 
 **Several projects at once (0.7.0b14):** `--set SET_FILE` translates one request across a working set of
@@ -322,10 +327,10 @@ Plain uses of existing names map silently. Flagged files are **not merged**; the
 the console and to `.doppel/import_review.txt`. Resolve them and import again:
 
 ```
-python -m doppelcode import <project> --rename v_0048=nonce --rename fn_0017=falcon_ctr_crypt
-python -m doppelcode import <project> --rename "str_0013=Decrypt failed"
-python -m doppelcode import <project> --accept v_0017      # keep as written (known alias: its vault meaning)
-python -m doppelcode import <project> --accept             # accept every finding
+doppel import <project> --rename v_0048=nonce --rename fn_0017=falcon_ctr_crypt
+doppel import <project> --rename "str_0013=Decrypt failed"
+doppel import <project> --accept v_0017      # keep as written (known alias: its vault meaning)
+doppel import <project> --accept             # accept every finding
 ```
 
 A renamed name gets its own alias in the vault and the twin file is rewritten with it, so twin,
@@ -401,9 +406,9 @@ thresholds, coefficients, tuning tables. Marked numbers are replaced in the twin
 | `secret_files` / `secret_functions` | `["dsp/"]` / `["src/f.c::gate"]` | every `secrets suggest` candidate in these files / functions (values and table names; in a function only inside it) |
 
 ```
-python -m doppelcode secrets suggest <project> [--all] [--top N]   # ranked: tables, algorithm constants,
+doppel secrets suggest <project> [--all] [--top N]   # ranked: tables, algorithm constants,
                                                        # thresholds, the rest (top 50 by default)
-python -m doppelcode secrets list <project> [--show-values]
+doppel secrets list <project> [--show-values]
 ```
 
 - **A marked value is hidden everywhere** in the code (each place gets its own alias), and in
@@ -506,9 +511,9 @@ changed, or when it is sent again to a new twin folder (`"repeat": true`); a pla
 nothing.
 
 ```
-python -m doppelcode report <project>                 # per folder
-python -m doppelcode report <project> --by function   # first / last sent, how often
-python -m doppelcode report <project> --since 2026-11-01
+doppel report <project>                 # per folder
+doppel report <project> --by function   # first / last sent, how often
+doppel report <project> --since 2026-11-01
 
 Exposure report - what was made available to an AI (not what it read)
 folder  functions  bodies sent  share   secrets withheld
@@ -557,7 +562,11 @@ The twin is written by an AI agent, so DoppelCode treats it as untrusted:
   Scripts (`.bat`, `.ps1`, `.sh`), binaries, Windows device names and anything under `.github`,
   `.vscode`, `.git` and similar are reported as `BLOCKED` and never written. Changed build and
   config files (Makefile, `*.mk`, `*.json`, ...) are listed under *Review before building*.
-- **Links**: symlinks and junctions inside the twin are never followed (reported as `IGNORED (link)`),
+- **Links in your project**: a link that leads out of the project folder is not followed: `export` names it as
+  not exported, `check` does not pass, and `import` writes nothing through it. Copy the files into the project, or
+  add the link to `ignore` in `.doppel/config.json` if the AI does not need them. A link to a file that `export`
+  would not take by its name (`bin/python` in a Python environment) is only named, in a line `links:`.
+- **Links in the twin**: symlinks and junctions inside the twin are never followed (reported as `IGNORED (link)`),
   and `export` refuses to write or delete through them. `export` also refuses to take over a
   non-empty folder it did not create (`--force` to override).
 - **Compile check**: if a twin file includes something outside the twin (absolute, `..` or UNC

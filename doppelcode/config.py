@@ -11,6 +11,8 @@ import shutil
 import time
 from pathlib import Path
 
+from . import safewrite
+
 STATE_DIR = ".doppel"
 LEGACY_STATE_DIR = ".cobf"         # cobf <= 0.7.0b2: still read; rename it to .doppel
 
@@ -175,25 +177,22 @@ def ensure_state_ignore(state_dir: Path) -> None:
 PRIVATE_LIST_KEYS = ("sensitive_terms", "secret_values", "secret_symbols", "withheld_purpose")
 
 
-def tracked_private_keys(root: Path) -> list[str]:
-    """The private lists (PRIVATE_LIST_KEYS, not empty) of a .doppel/config.json that git tracks; [] when the file
-    is not tracked, there is no repository or no git, or anything fails."""
-    import subprocess
-    from .trust import which
+def tracked_private_keys(root: Path) -> list[str] | None:
+    """The private lists (PRIVATE_LIST_KEYS, not empty) of a .doppel/config.json that git tracks; [] when there are
+    none, the file is not tracked or there is no repository; None when git's list gives no answer."""
+    from . import tracked
     f = Path(root) / STATE_DIR / "config.json"
-    git = which("git")
-    if not git or not f.is_file():
+    if not f.is_file():
         return []
     try:
         data = json.loads(f.read_text(encoding="utf-8-sig"))
-        keys = [k for k in PRIVATE_LIST_KEYS if isinstance(data, dict) and data.get(k)]
-        if not keys:
-            return []
-        r = subprocess.run([git, "ls-files", "--error-unmatch", "--", f"{STATE_DIR}/config.json"], cwd=root,
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         return []
-    return keys if r.returncode == 0 else []
+    keys = [k for k in PRIVATE_LIST_KEYS if isinstance(data, dict) and data.get(k)]
+    if not keys:
+        return []
+    answer = tracked.in_git(Path(root), f"{STATE_DIR}/config.json")
+    return None if answer is None else keys if answer else []
 
 
 def write_default_config(root: Path, sensitive_terms: list[str] | None = None) -> Path:
@@ -235,9 +234,7 @@ def set_config_values(root: Path, values: dict) -> Path:
         if path.exists():                     # the config before every change DoppelCode makes
             shutil.copy2(path, path.with_name("config.json.bak"))
         data.update(values)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        safewrite.write_text(path, json.dumps(data, indent=2) + "\n")
     return path
 
 
@@ -255,6 +252,11 @@ def _user_state_home() -> Path:
 def project_id(root: Path) -> str:
     """A hash of the project's path: names the project's backup without writing its path into a file name."""
     return hashlib.sha1(str(Path(root).resolve()).lower().encode()).hexdigest()[:12]
+
+
+def project_id_of_text(root: str) -> str:
+    """``project_id`` of a stored project path, by its text alone: the folder is not looked up."""
+    return hashlib.sha1(os.path.normpath(root).lower().encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
 def backup_path(root: Path) -> Path:
@@ -308,7 +310,7 @@ def restore_config(root: Path, data: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         shutil.copy2(path, path.with_name("config.json.bak"))
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    safewrite.write_text(path, json.dumps(data, indent=2) + "\n")
     return path
 
 

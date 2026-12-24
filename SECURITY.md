@@ -1,7 +1,7 @@
 # Security Policy
 
-**Version:** 1.3
-**Date:** 2026-12-23
+**Version:** 1.4
+**Date:** 2026-12-24
 **Scope:** How to report a leak or another security problem in DoppelCode privately, and which versions get fixes
 
 ---
@@ -27,7 +27,7 @@
 
 ## 2. Supported Versions
 
-Only the latest release gets security fixes. Users of 0.7.0b15 or older should upgrade to 0.7.0b15.post1 or later.
+Only the latest release gets security fixes. Users of 0.7.0b15.post1 or older should upgrade to 0.7.0b15.post2 or later.
 
 **Known limit:** a source file can still keep DoppelCode busy for a very long time, for example one with tens of
 thousands of password-like entries, a C or C++ file with thousands of number tables, or a large file that is damaged or

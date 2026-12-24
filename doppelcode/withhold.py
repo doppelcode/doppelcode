@@ -208,6 +208,14 @@ def same_module(a: str, b: str) -> bool:
     return a.replace("\\", "/").rstrip("/") == b.replace("\\", "/").rstrip("/")
 
 
+def _refuse_a_link(project, text: str, rel: str) -> None:
+    """Before anything looks at the file: a link on the way to it that is not followed."""
+    from .project import DoppelError
+    why = project.left_out(rel)
+    if why:
+        raise DoppelError(f"{text!r} is not opened: {why}")
+
+
 def parse_entry(project, text: str, check: bool) -> tuple[str, str]:
     """(config key, entry as written to the config). ``check`` (add): the file or folder must be in the project, and
     a function must be one the parser finds in its file (``file::Class`` names every method of a class)."""
@@ -218,6 +226,7 @@ def parse_entry(project, text: str, check: bool) -> tuple[str, str]:
         if not _SYMBOL_RE.fullmatch(sym):
             raise DoppelError(f"{text!r}: give a function as FILE::NAME (a method as FILE::Class.method)")
         if check:
+            _refuse_a_link(project, text, rel)
             path = project.root / rel
             if not path.is_file():
                 raise DoppelError(f"{text!r}: no such file in the project: {rel}")
@@ -230,6 +239,7 @@ def parse_entry(project, text: str, check: bool) -> tuple[str, str]:
         return "core_functions", f"{rel}::{sym}"
     rel = _safe_rel(text, "")
     if check:
+        _refuse_a_link(project, text, rel)
         path = project.root / rel
         if not path.exists():
             raise DoppelError(f"{text!r}: no such file or folder in the project")

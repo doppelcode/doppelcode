@@ -1,4 +1,4 @@
-"""Command line: python -m doppelcode <command> <project> ..."""
+"""Command line: doppel <command> <project> ..., or else python -P -m doppelcode <command> <project> ..."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from .trust import which as _which      # b13: the search path only, never the c
 
 from .config import (BUILD_NAME_MODES, COMMENT_MODES, DATA_MODES, LEGACY_STATE_DIR, STRING_MODES, set_config_value,
                      both_state_dirs, state_dir_name, write_default_config)
-from .project import DoppelError, Project, lookup
+from .places import one_line
+from .project import DoppelError, Project, look_at_state, lookup, seen_text
 
 
 def _identity_terms(root: Path) -> tuple[list[str], list[str]]:
@@ -31,8 +32,8 @@ def _identity_terms(root: Path) -> tuple[list[str], list[str]]:
     git = _which("git")
     if git:
         with contextlib.suppress(Exception):
-            r = subprocess.run([git, "config", "user.name"], cwd=root, capture_output=True, text=True, timeout=10,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            r = subprocess.run([git, "config", "user.name"], cwd=Path.home(), capture_output=True, text=True,
+                               timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             name = r.stdout.strip() if r.returncode == 0 else ""
             if name:
                 found += [name] + [w for w in name.split() if w != name]
@@ -110,6 +111,17 @@ def _name_space(text: str) -> int:
     return int(text)
 
 
+def _print_links(proj, width: int) -> None:
+    """The links the scan left out without a failure (the ignore list, build output, a twin marker, a kind Windows
+    cannot follow): one line for each reason. The exit code does not change."""
+    by_why: dict[str, list[str]] = {}
+    for rel, why in proj.links_named:
+        by_why.setdefault(one_line(why), []).append(one_line(rel))
+    for why, names in by_why.items():
+        more = f" (+{len(names) - 10} more)" if len(names) > 10 else ""
+        print(f"{'links:':{width}}{len(names)} not followed ({why}): {', '.join(names[:10])}{more}")
+
+
 def _cmd_export(args) -> int:
     if args.comments:
         set_config_value(Path(args.project).resolve(), "comments", args.comments)
@@ -124,7 +136,7 @@ def _cmd_export(args) -> int:
         # not the user's own choice: an absolute local folder, and the trust step of a config folder applies
         if not args.out:
             raise DoppelError("--out-from-config says where the --out folder came from: give --out too")
-        _require_local_absolute(args.out, "--out (taken from the project's config)")
+        args.out = _require_local_absolute(args.out, "--out (taken from the project's config)")
     proj = Project(args.project, args.out)
     rep = proj.export(force=args.force, allow_over_budget=args.allow_over_budget,
                       name_space=-1 if args.name_space is None else args.name_space,
@@ -163,7 +175,10 @@ def _cmd_export(args) -> int:
               f"programs inside): {', '.join(d + '/' for d in dirs)} - \"keep_build_dirs\" in .doppel/config.json "
               "keeps one")
     for line in rep.not_exported:                     # b13: not UTF-8 text: left out
-        print(f"not exported: {line}")
+        print(f"not exported: {one_line(line)}")
+    _print_links(proj, 11)
+    if rep.seen_before:
+        print(f"seen:      {seen_text(rep.seen_before)}")
     if rep.languages:
         print("languages: " + ", ".join(f"{k} ({v})" for k, v in sorted(rep.languages.items())))
     if rep.unresolved_modules:
@@ -303,13 +318,15 @@ def _cmd_import(args) -> int:
               "(e.g. --rename v_0048=nonce). Then run import again. To keep all of them as they are:")
         print(f'  doppel import "{args.project}" --accept {" ".join(rep.alias_tokens)}'
               + (f"   (also in {rep.review_file})" if rep.review_file else ""))
+    for item in rep.links:
+        print(f"{prefix}{'NOT IMPORTED':16} {one_line(item)}")
     if rep.preview_dir is not None:
         print(f"preview:   {len(rep.preview_files)} file(s) written to {rep.preview_dir} (same relative paths). "
               "Nothing in the project or the twin was changed. Apply with: doppel import <project> "
               "--from-preview <dir> [--only FILE]")
-    if not (rep.changed or rep.new or rep.deleted or rep.refused):
+    if not (rep.changed or rep.new or rep.deleted or rep.refused or rep.links):
         print("Nothing to import.")
-    return 1 if rep.conflicts or rep.refused else 0
+    return 1 if rep.conflicts or rep.refused or rep.links else 0
 
 
 def _cmd_discard(proj, args) -> int:
@@ -326,7 +343,8 @@ def _cmd_discard(proj, args) -> int:
     for item in rep.unsafe:
         print(f"{prefix}{'IGNORED (link)':16} {item}  (symlink/junction in the twin - not followed)")
     if not (rep.restored or rep.removed or rep.refused):
-        print("Nothing to discard: the twin is as DoppelCode wrote it.")
+        print("Nothing to discard: " + ("delete the links named above by hand, then run this again." if rep.unsafe else
+                                        "the twin is as DoppelCode wrote it."))
     elif not args.dry_run:
         print("The project was not changed. Run export to bring the twin up to date with it.")
     return 1 if rep.refused else 0
@@ -409,8 +427,18 @@ def _cmd_check(args) -> int:
     rep = proj.check(compile_check=not args.no_compile, objects=args.objects)
     print(f"round trip:  {'OK' if not rep.roundtrip_failures else 'FAILED ' + ', '.join(rep.roundtrip_failures)}")
     _print_leaks(rep, args)
+    if rep.left_out:
+        print(f"left out:    {len(rep.left_out)} link(s), or file(s) behind one, were not looked at: this is no full "
+              "check:")
+        for item in rep.left_out:
+            print(f"  {one_line(item)}")
+    _print_links(proj, 13)
+    if rep.seen_before:
+        print(f"seen:        {seen_text(rep.seen_before)}")
     for warning in rep.warnings:
         print(f"warning:     {warning}")
+    if rep.tracking_unknown:
+        print("note:        could not tell whether git tracks .doppel/config.json")
     _print_secret_warnings(rep.secret_warnings, args.leaks_all, "warning:  ")
     if rep.secret_hints:
         print(f"hints:       {len(rep.secret_hints)} possible credential(s): a high-entropy value for a password, "
@@ -461,12 +489,18 @@ def _cmd_check(args) -> int:
               "share that would receive your Windows login):")
         for item in rep.unsafe_includes:
             print(f"  {item}")
+        for item in rep.not_checked:
+            print(f"  NOT CHECKED {one_line(item)}")
     elif args.no_compile:
         pass
     elif not rep.compiler and not (rep.builds or rep.python_checked or rep.python_differ or rep.not_checked):
         print("compile:     skipped (no compiler found)")
     else:
-        if rep.c_files:
+        if rep.compile_stopped:
+            # never "0 error(s)": nothing was compiled (the exit code stays the one of files not checked)
+            print(f"compile:     NOT RUN - {rep.c_files} C/C++ file(s) not checked by a compiler; the reason is in "
+                  f"{rep.compile_stopped} NOT CHECKED line(s) below")
+        elif rep.c_files:
             print(f"compile:     {rep.compiled} C/C++ file(s), {len(rep.compile_errors)} twin-only error(s)  "
                   f"[{rep.compiler}]")
         for line in rep.builds:
@@ -478,7 +512,7 @@ def _cmd_check(args) -> int:
                   'with "build_names": "keep" in .doppel/config.json and export again (check then reports the '
                   'names your build files show).')
         for item in rep.not_checked:
-            print(f"  NOT CHECKED {item}")
+            print(f"  NOT CHECKED {one_line(item)}")
         if rep.not_checked:
             print("  (set compile_flags / javac / csc / node in .doppel/config.json to match your real build, e.g. "
                   '"compile_flags": ["-std=gnu17", "-DMY_DEFINE"])')
@@ -686,11 +720,14 @@ def _cmd_report(args) -> int:
     return 0
 
 
-def _require_local_absolute(folder: str, what: str) -> None:
-    """A folder path that must be absolute and on this computer (not relative, not a network path)."""
-    if folder.startswith(("\\\\", "//")) or not Path(os.path.expanduser(folder)).is_absolute():
+def _require_local_absolute(folder: str, what: str) -> Path:
+    """A folder path that must be absolute and on this computer (not relative, not a network path). The path to use."""
+    from . import places
+    try:
+        return places.recorded(folder)
+    except places.NotHere:
         raise DoppelError(f"{what}: {folder} must be an absolute folder path on this computer (not a relative or "
-                          "network path)")
+                          "network path)") from None
 
 
 def _cmd_trust(args) -> int:
@@ -698,9 +735,8 @@ def _cmd_trust(args) -> int:
     from . import trust
     if args.twin:
         # one twin folder the caller showed the user (a set folder from the project's config)
-        _require_local_absolute(args.twin, "--twin")
         root = Path(args.project).resolve()
-        folder = Path(os.path.expanduser(args.twin)).resolve()
+        folder = _require_local_absolute(args.twin, "--twin").resolve()
         trust.remember_twin(root, folder)
         print("Confirmed on this computer (used from now on):")
         print(f"  twin folder: {folder}")
@@ -979,6 +1015,11 @@ def main(argv: list[str] | None = None) -> int:
         why = _project_folder_problem(project)
         if why:
             print(f"error: {why}: {project}", file=sys.stderr)
+            return 2
+        try:
+            look_at_state(Path(project).resolve())
+        except DoppelError as e:
+            print(f"error: {e}", file=sys.stderr)
             return 2
     if project and both_state_dirs(Path(project).resolve()):
         used = state_dir_name(Path(project).resolve())

@@ -19,7 +19,7 @@
 - A name, value or comment that leaks into a twin is a security problem: report it privately as described in
   [SECURITY.md](SECURITY.md), not in a public issue.
 - Import problems, build problems of a twin, and other bugs: open a GitHub issue with the DoppelCode version
-  (`python -m doppelcode --version`), the language, the config, and a small example that shows it. Never attach
+  (`doppel --version`), the language, the config, and a small example that shows it. Never attach
   proprietary code.
 
 ## 2. Contributing Code

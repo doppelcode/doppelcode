@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import lexer
+from . import lexer, places
 from .trust import which as _which      # b13: the search path only, never the current folder
 
 _FALLBACK_COMPILERS = [
@@ -88,7 +88,8 @@ def _read(path: Path) -> str:
 def harvest(header_names: set[str], include_dirs: list[Path], max_files: int = 2000) -> tuple[set[str], set[str]]:
     """Resolve the given <header> names and collect all identifiers, recursively.
 
-    Returns (identifiers, unresolved header names).
+    Returns (identifiers, unresolved header names). A full path that is not one on this computer is not looked up: it
+    counts as not found.
     """
     idents: set[str] = set()
     unresolved: set[str] = set()
@@ -98,6 +99,11 @@ def harvest(header_names: set[str], include_dirs: list[Path], max_files: int = 2
     while queue and len(seen) < max_files:
         name, rel_dir, top = queue.pop()
         candidates = ([rel_dir / name] if rel_dir else []) + [d / name for d in include_dirs]
+        if places.replaces_folder(name):                    # a full path: judged before it is looked up
+            candidates = [p for c in dict.fromkeys(candidates) if (p := places.on_this_computer(c))]
+        elif ".." in name:              # it can leave the header folder; that folder itself can be anywhere
+            candidates = [p for c in candidates
+                          if (p := places.on_this_computer(c) if places.local_text(str(c)) else c)]
         path = next((c for c in candidates if c.is_file()), None)
         if path is None:
             if top:  # nested misses are usually inside #if branches for other platforms
