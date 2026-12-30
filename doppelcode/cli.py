@@ -14,7 +14,7 @@ from .trust import which as _which      # b13: the search path only, never the c
 
 from .config import (BUILD_NAME_MODES, COMMENT_MODES, DATA_MODES, LEGACY_STATE_DIR, STRING_MODES, set_config_value,
                      both_state_dirs, state_dir_name, write_default_config)
-from .places import one_line
+from .places import after_command, in_command, one_line
 from .project import DoppelError, Project, look_at_state, lookup, seen_text
 
 
@@ -61,13 +61,13 @@ def _cmd_init(args) -> int:
         return 0
     terms, short = ([], []) if existed else _identity_terms(root)
     path = write_default_config(root, terms)
-    print(f"config: {path}" + (" (already there, not changed)" if existed else ""))
+    print(f"config: {one_line(path)}" + (" (already there, not changed)" if existed else ""))
     if not existed and previous:
         # never silent - a deleted .doppel folder takes the project's exclusions and sensitive terms with it;
         # said only when an earlier config existed (a first init has nothing to lose)
         print("WARNING:   new config: exclusions and sensitive terms are back to defaults - add them again")
-        print(f"           a previous config of this project was found ({previous[0]}); restore it with: "
-              f'doppel init "{args.project}" --restore')
+        print(f"           a previous config of this project was found ({one_line(previous[0])}); restore it with: "
+              f'doppel init {in_command(args.project, "PROJECT")} --restore{after_command(args.project, "PROJECT")}')
     if args.twin_root:
         folder = Path(args.twin_root).expanduser().resolve()
         set_config_value(root, "twin_root", str(folder))
@@ -99,8 +99,9 @@ def _cmd_init(args) -> int:
         # a tip only; the twin still goes next to the project by default
         example = "C:\\doppel-twins" if os.name == "nt" else "~/doppel-twins"
         print(f"tip:       the AI sees the twin's folder path, and next to the project it shows the names of the "
-              f"folders above it. For a neutral folder: doppel init {args.project} --twin-root {example} (new twins "
-              "then go to <folder>/twin_<hash>)")
+              f"folders above it. For a neutral folder: doppel init {in_command(args.project, 'PROJECT')} "
+              f"--twin-root {example} (new twins then go to <folder>/twin_<hash>)"
+              f"{after_command(args.project, 'PROJECT')}")
     return 0
 
 
@@ -241,7 +242,7 @@ def _print_secret_warnings(items: list[str], show_all: bool, label: str) -> None
     print(f"{label}   {len(items)} possible credential(s) in the twin (shown masked). If one is real, remove it or "
           "add the file to \"ignore\"; if not, add it to leak_allow")
     for item in items[:len(items) if show_all else 5]:
-        print(f"  {item}")
+        print(f"  {one_line(item)}")
 
 
 def _parse_renames(items: list[str] | None) -> dict[str, str]:
@@ -274,7 +275,7 @@ def _cmd_import(args) -> int:
                          ("conflict", rep.conflicts),
                          ("deleted in twin", rep.deleted), ("removed", rep.removed)):
         for item in items:
-            print(f"{prefix}{label:16} {item}")
+            print(f"{prefix}{label:16} {one_line(item)}")
     if rep.conflicts:
         print("Conflicts: you and the AI changed the same lines. The original "
               + ("would be" if args.preview else "was") + " left untouched; the merge "
@@ -287,37 +288,39 @@ def _cmd_import(args) -> int:
     if rep.new_identifiers:
         print("New names introduced in the twin (kept as written): " + ", ".join(sorted(rep.new_identifiers)))
     for item in rep.comments_kept:
-        print(f"comments:  {item} the AI left out of its rewrite, put back")
+        print(f"comments:  {one_line(item)} the AI left out of its rewrite, put back")
     for item in rep.encoding_kept:
-        print(f"encoding:  {item}")
+        print(f"encoding:  {one_line(item)}")
     for item in rep.alias_warnings:
-        print(f"warning: {item}")
+        print(f"warning: {one_line(item)}")
     for item in rep.blocked:
-        print(f"{prefix}{'BLOCKED':16} {item}")
+        print(f"{prefix}{'BLOCKED':16} {one_line(item)}")
     for item in rep.unsafe:
-        print(f"{prefix}{'IGNORED (link)':16} {item}  (symlink/junction in the twin - not followed)")
+        print(f"{prefix}{'IGNORED (link)':16} {one_line(item)}  (symlink/junction in the twin - not followed)")
     if rep.blocked:
         print("Blocked files were created by the AI but are not imported: only C sources and known text files "
               "outside hidden folders are accepted. Copy them by hand if you really want them.")
     if rep.review:
-        print("Review before building: build / config files changed by the AI: " + ", ".join(rep.review))
+        print("Review before building: build / config files changed by the AI: " + one_line(", ".join(rep.review)))
     for item in rep.secret_requests:
-        print(f"{prefix}{'secret':16} {item}")
+        print(f"{prefix}{'secret':16} {one_line(item)}")
     for item in rep.alias_resolved:
-        print(f"{prefix}{'alias':16} {item}")
+        print(f"{prefix}{'alias':16} {one_line(item)}")
     for item in rep.twin_updated:
-        print(f"{prefix}{'twin updated':16} {item}  (renamed names now have their own aliases)")
+        print(f"{prefix}{'twin updated':16} {one_line(item)}  (renamed names now have their own aliases)")
     if rep.refused:
         for item in rep.refused:
-            print(f"{prefix}{'NOT MERGED':16} {item}")
+            print(f"{prefix}{'NOT MERGED':16} {one_line(item)}")
         print("The AI wrote names in DoppelCode's alias style that would come back as the wrong real names:")
         for item in rep.alias_open:
-            print(f"  {item}")
+            print(f"  {one_line(item)}")
         print("Each line above is the twin's line. A use of an existing name (a field, a function) is fine: keep "
               "it with --accept. A new thing the AI named in the alias style needs its own name: --rename OLD=new "
               "(e.g. --rename v_0048=nonce). Then run import again. To keep all of them as they are:")
-        print(f'  doppel import "{args.project}" --accept {" ".join(rep.alias_tokens)}'
-              + (f"   (also in {rep.review_file})" if rep.review_file else ""))
+        print(f'  doppel import {in_command(args.project, "PROJECT")} --accept {" ".join(rep.alias_tokens)}'
+              + after_command(args.project, "PROJECT"))
+        if rep.review_file:
+            print(f"  (also in {one_line(rep.review_file)})")
     for item in rep.links:
         print(f"{prefix}{'NOT IMPORTED':16} {one_line(item)}")
     if rep.preview_dir is not None:
@@ -365,13 +368,14 @@ def _print_leaks(rep, args) -> None:
     if not rep.leaks:
         print("leaks:       none")
         return
-    print(f"leaks:       {len(rep.leaks)} line(s)" + (f" - full list in {rep.leaks_file}" if rep.leaks_file else ""))
+    print(f"leaks:       {len(rep.leaks)} line(s)"
+          + (f" - full list in {one_line(rep.leaks_file)}" if rep.leaks_file else ""))
     kinds = Counter(k for _, _, items in rep.leak_items for k in {k for k, _ in items})
     print("  by kind:   " + " | ".join(f"{k} {kinds[k]}" for k in LEAK_KINDS if kinds[k]))
     files = Counter(rel for rel, _, _ in rep.leak_items)
     if len(files) > 1:
         top = files.most_common(5)
-        print("  top files: " + ", ".join(f"{rel} {n}" for rel, n in top)
+        print("  top files: " + one_line(", ".join(f"{rel} {n}" for rel, n in top))
               + (f" (+{len(files) - len(top)} more files)" if len(files) > len(top) else ""))
     # lines whose only leak is an author line are shown once per name below, not one by one
     # each line says where it is (code, string, comment, text file, file name): allow the word, or hide
@@ -381,16 +385,16 @@ def _print_leaks(rep, args) -> None:
              if any(k != "author line" for k, _ in items)]
     limit = len(shown) if args.leaks_all else args.max_leaks
     for leak in shown[:limit]:
-        print(f"  {leak}")
+        print(f"  {one_line(leak)}")
     if len(shown) > limit:
         print(f"  ... {len(shown) - limit} more (--leaks-all, or the file above). Words you accept, such as "
               'a public project name: "leak_allow" in .doppel/config.json')
     if rep.author_lines:
         print(f"  author lines ({sum(map(len, rep.author_lines.values()))}), by name:")
         for who, where in sorted(rep.author_lines.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-            print(f"    '{who}': {len(where)} line(s), first {where[0]}")
+            print(f"    '{one_line(who)}': {len(where)} line(s), first {one_line(where[0])}")
         print("  To allow these names, add to .doppel/config.json:")
-        print('    "leak_allow": ' + json.dumps(rep.leak_allow_suggestion, ensure_ascii=False))
+        print('    "leak_allow": ' + one_line(json.dumps(rep.leak_allow_suggestion, ensure_ascii=False)))
         print('  or set "comments": "hide" to replace whole comments in the twin.')
     if rep.source_name_parts:
         fixes = [f'"{k}": "hide"' for k, mode in (("comments", rep.comments_mode), ("strings", rep.strings_mode))
@@ -409,9 +413,9 @@ def _print_leaks(rep, args) -> None:
     if rep.part_leak_words:
         words = list(rep.part_leak_words.items())
         print(f"  name parts by word: {sum(n for _, n in words)} line(s) from {len(words)} word(s): "
-              + ", ".join(f"{w} ({n})" for w, n in words[:12]) + (", ..." if len(words) > 12 else ""))
+              + one_line(", ".join(f"{w} ({n})" for w, n in words[:12])) + (", ..." if len(words) > 12 else ""))
         print("  Words that may stay (a public product name): add to .doppel/config.json:")
-        print('    "leak_allow": ' + json.dumps(rep.part_leak_allow, ensure_ascii=False))
+        print('    "leak_allow": ' + one_line(json.dumps(rep.part_leak_allow, ensure_ascii=False)))
 
 
 def _print_part_hints(rep) -> None:
@@ -419,13 +423,14 @@ def _print_part_hints(rep) -> None:
     if rep.part_hint_words:
         words = list(rep.part_hint_words.items())
         print(f"hints:       name parts that are common or technical words, not counted as leaks: "
-              + ", ".join(f"{w} ({n})" for w, n in words[:12]) + (", ..." if len(words) > 12 else ""))
+              + one_line(", ".join(f"{w} ({n})" for w, n in words[:12])) + (", ..." if len(words) > 12 else ""))
 
 
 def _cmd_check(args) -> int:
     proj = Project(args.project)
     rep = proj.check(compile_check=not args.no_compile, objects=args.objects)
-    print(f"round trip:  {'OK' if not rep.roundtrip_failures else 'FAILED ' + ', '.join(rep.roundtrip_failures)}")
+    print("round trip:  "
+          + ("OK" if not rep.roundtrip_failures else "FAILED " + one_line(", ".join(rep.roundtrip_failures))))
     _print_leaks(rep, args)
     if rep.left_out:
         print(f"left out:    {len(rep.left_out)} link(s), or file(s) behind one, were not looked at: this is no full "
@@ -436,7 +441,7 @@ def _cmd_check(args) -> int:
     if rep.seen_before:
         print(f"seen:        {seen_text(rep.seen_before)}")
     for warning in rep.warnings:
-        print(f"warning:     {warning}")
+        print(f"warning:     {one_line(warning)}")
     if rep.tracking_unknown:
         print("note:        could not tell whether git tracks .doppel/config.json")
     _print_secret_warnings(rep.secret_warnings, args.leaks_all, "warning:  ")
@@ -445,22 +450,23 @@ def _cmd_check(args) -> int:
               "secret or token name reaches the twin (shown masked). If it is a real one, remove it from the code or "
               "set \"strings\": \"hide\"; if not, add it to leak_allow")
         for hint in rep.secret_hints[:len(rep.secret_hints) if args.leaks_all else 5]:
-            print(f"  {hint}")
+            print(f"  {one_line(hint)}")
     if rep.hints:
         shown = len(rep.hints) if args.leaks_all else min(len(rep.hints), 5)
         print(f"hints:       {len(rep.hints)} line(s) spell a renamed name out in prose (comments / strings "
               f"kept by 'scrub'; 'hide' removes them){'' if shown == len(rep.hints) else ', e.g.:'}")
         for hint in rep.hints[:shown]:
-            print(f"  {hint}")
+            print(f"  {one_line(hint)}")
     _print_part_hints(rep)
     if rep.compiler_hints:
         # a hint only; the exit code does not change
         names = [h.split(" -> ")[0] for h in rep.compiler_hints]
         print(f"hints:       {len(names)} renamed name(s) look compiler-provided (the project never declares them; "
-              f"used as a type or spelled like one): {', '.join(rep.compiler_hints[:10])}"
+              f"used as a type or spelled like one): {one_line(', '.join(rep.compiler_hints[:10]))}"
               f"{', ...' if len(names) > 10 else ''}. If the compiler or a library header this machine does not have "
-              f"provides them, the twin will not compile with it: doppel compiler-names add \"{args.project}\" "
-              f"{' '.join(names[:10])}, then export again")
+              f"provides them, the twin will not compile with it: doppel compiler-names add "
+              f"{in_command(args.project, 'PROJECT')} {' '.join(names[:10])}, then export again"
+              f"{after_command(args.project, 'PROJECT')}")
     if rep.twin_path_words:
         print(f"hints:       the twin's folder path holds {', '.join(rep.twin_path_words)} (sensitive terms or "
               "parts of the project name); the agent sees this path. Use a neutral folder: \"twin_root\" in "

@@ -89,9 +89,11 @@ def read_set(file: str | Path) -> list[tuple[int, Path]]:
             p = places.recorded(root, base=Path.cwd())
         except places.NotHere:                          # only a project the user exported or confirmed here
             if not trust.known_project(root):
-                shown = places.one_line(root)
-                raise _error(f"project_{n}: {shown} is not on this computer, and it was not exported or confirmed "
-                             f"here. If it is your project, run once: doppel trust \"{shown}\"") from None
+                # a dot only on Windows: elsewhere the folder's name is not the one that stands in the set file
+                raise _error(f"project_{n}: {places.one_line(root)} is not on this computer, and it was not exported "
+                             f"or confirmed here. If it is your project, run once: doppel trust "
+                             f"{places.in_command(root, 'PROJECT')}"
+                             f"{places.after_command(root, 'PROJECT', dot=places.WINDOWS)}") from None
             p = Path(root)
         if not p.is_dir():
             raise _error(f"project_{n}: project folder not found: {root}")

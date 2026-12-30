@@ -28,11 +28,43 @@ _VOLUME = "\\\\?\\volume{"          # a disk of this computer that has no letter
 _CLOSED = (5, 32, 1920, 1921)       # Windows: access denied, in use, not to be opened, a link that cannot be read
 
 
+def without_breaks(text: object) -> str:
+    """The first half of ``one_line``, for a file that keeps a byte that is not UTF-8. Not for printing."""
+    return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in str(text))
+
+
 def one_line(text: object) -> str:
     """A message with a name from a project in it, as one line that can be printed: a control character or a line
     separator becomes a blank, so a name cannot add a line, and half of a character pair becomes ``\\udc80``."""
-    s = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in str(text))
-    return s.encode("utf-8", "backslashreplace").decode("utf-8")
+    return without_breaks(text).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+# the signs that a printed command may hold
+_PLAIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/:" + "\\" * (os.name == "nt"))
+
+
+def plain_word(text) -> str | None:
+    """``text`` as one word of a command for copying, in double quotes when it has a blank. None when it is not plain:
+    then no command is printed with it."""
+    text = str(text)
+    if not text or text.startswith("-") or text.endswith("\\") or not _PLAIN.issuperset(text.replace(" ", "")):
+        return None
+    return f'"{text}"' if " " in text else text
+
+
+def in_command(path, word: str) -> str:
+    """A path for a printed command, or ``word`` in its place (``plain_word``); always in double quotes."""
+    return f'"{path if plain_word(path) else word}"'
+
+
+def after_command(path, word: str, what: str = "your project", dot: bool = True) -> str:
+    """The lines after a command that holds ``word`` (``in_command``): the path it stands for, and how to write the
+    command without that path; "" when the path itself stands there. ``dot``: the command takes a dot for it."""
+    if plain_word(path):
+        return ""
+    way = f", or stand in the project folder and write a dot (.) in place of {word}" if dot else ""
+    return (f"\n  {word} stands for the path of {what}: {one_line(path)}"
+            f"\n  Do not copy this path into the command. Write the folder as in your own command{way}.")
 
 
 class NotHere(ValueError):
@@ -95,6 +127,12 @@ def on_this_computer(path: Path) -> Path | None:
 
 def _starts_at_a_root(text: str) -> bool:
     return bool(os.path.splitdrive(text)[0]) or text[:1] in ("/", "\\") or text.startswith("~")
+
+
+def in_state_folder(rel: str) -> bool:
+    """A file of the project (its name with "/") that is a state folder or lies in one, at any depth, also when it is
+    written with capital letters, on every system."""
+    return any(part.lower() in STATE_FOLDERS for part in rel.split("/"))
 
 
 def state_folder(root: Path) -> None:

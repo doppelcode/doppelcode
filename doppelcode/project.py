@@ -485,9 +485,11 @@ class Project:
         raise DoppelError(f"this project names {places.one_line(twin)} as its twin. "
                           "The folder holds files, but no DoppelCode marker for this project, and it was not "
                           "confirmed on this computer. DoppelCode does not open it: "
-                          f"nothing was {what}. If the project came from someone else, delete {self.vault.path} (keep "
-                          "config.json) and export again. Only if the project is your own and this is its twin, "
-                          f"confirm it once: doppel trust \"{self.root}\"")
+                          f"nothing was {what}. If the project came from someone else, delete "
+                          f"{places.one_line(self.vault.path)} (keep config.json) and export again. Only if the "
+                          "project is your own and this is its twin, "
+                          f"confirm it once: doppel trust {places.in_command(self.root, 'PROJECT')}"
+                          f"{places.after_command(self.root, 'PROJECT')}")
 
     def _can_be_a_twin(self, folder: Path) -> bool:
         return not _has_files(folder) or bool(self._twin_marker(folder)) or trust.twin_confirmed(self.root, folder)
@@ -818,7 +820,7 @@ class Project:
         self.links_away = {p.relative_to(self.root).as_posix(): why for p, why in sorted(links_out.items())
                            if why == places.LINK_AWAY}
         twins_inside = [p.parent for p in found if os.path.normcase(p.name) == os.path.normcase(TWIN_MARKER)]
-        ignore = self.cfg["ignore"] + [STATE_DIR, LEGACY_STATE_DIR, STATE_DIR + ".bak"]
+        ignored = lambda rel: places.in_state_folder(rel) or path_matches(rel, self.cfg["ignore"])  # noqa: E731
         paths: list[tuple[Path, str]] = []
         away: list[tuple[str, str]] = []                # links left out: the entry, why
         for path in sorted([*found, *links_out]):       # sorted as paths: names in the twin depend on the order
@@ -843,12 +845,12 @@ class Project:
         # a folder holding build output (compiled objects, linked programs; by extension or by
         # their first bytes) and no source goes with all its files (logs, program output), whatever its name
         self.build_dirs = asmsafety.build_output_dirs(
-            self.root, [rel for _p, rel in paths if "/" not in rel or not path_matches(rel.rsplit("/", 1)[0], ignore)],
+            self.root, [rel for _p, rel in paths if "/" not in rel or not ignored(rel.rsplit("/", 1)[0])],
             lambda r: is_code(self._mode_for(r)) or asmsafety.ext_of(r).lower() in asmsafety.ASM_EXTENSIONS
             | asmsafety.OTHER_SOURCE_EXTENSIONS, self.cfg.get("keep_build_dirs") or [])
-        self.build_dirs = [d for d in self.build_dirs if not path_matches(d, ignore)]
+        self.build_dirs = [d for d in self.build_dirs if not ignored(d)]
         for path, rel in paths:
-            if path_matches(rel, ignore) or asmsafety.in_dirs(rel, self.build_dirs):
+            if ignored(rel) or asmsafety.in_dirs(rel, self.build_dirs):
                 continue
             data = path.read_bytes()
             if path_matches(rel, self.cfg["exclude"]):
@@ -867,7 +869,7 @@ class Project:
             else:
                 files.append(SourceFile(rel, mode, data))
         for rel, why in away:                           # never opened; not in ``skipped``, whose files are read later
-            if path_matches(rel, ignore):
+            if ignored(rel):
                 self.links_named.append((rel, 'on the ignore list ("ignore" in .doppel/config.json)'))
             elif asmsafety.in_dirs(rel, self.build_dirs):
                 self.links_named.append((rel, "in a build output folder (compiled objects or programs)"))
@@ -1728,11 +1730,14 @@ class Project:
             bool(remembered) and not self.copy_of and same_path(remembered, twin))))
         own = self._own_twin_marker(twin)
         if from_project and not (own or trust.twin_confirmed(self.root, twin) or force):
-            raise DoppelError(f"the project's .doppel folder names the twin folder {twin}, which was not confirmed "
-                              "on this computer. A project from someone else can name any folder: check that it is "
-                              "where you want the twin, then confirm it once:\n"
-                              + (f'  doppel trust "{self.root}" --twin "{twin}"' if out_from_config else
-                                 f'  doppel trust "{self.root}"'))
+            raise DoppelError(f"the project's .doppel folder names the twin folder {places.one_line(twin)}, which was "
+                              "not confirmed on this computer. A project from someone else can name any folder: check "
+                              "that it is where you want the twin, then confirm it once:\n"
+                              f"  doppel trust {places.in_command(self.root, 'PROJECT')}"
+                              + (f" --twin {places.in_command(twin, 'FOLDER')}" if out_from_config else "")
+                              + places.after_command(self.root, "PROJECT")
+                              + (places.after_command(twin, "FOLDER", "the twin folder", dot=False)
+                                 if out_from_config else ""))
         if twin.is_dir() and _has_files(twin) and not (own or self._marked_and_confirmed(twin) or force):
             raise DoppelError(f"the twin folder {twin} is not empty and was not created by DoppelCode for this "
                               "project. Choose an empty or new folder (or use --force to write into it anyway).")
@@ -2455,10 +2460,11 @@ class Project:
                  "                       or for a string: --rename \"str_0013=Decrypt failed\"",
                  "  --accept OLD ...     keep it as it is (a known alias keeps its vault meaning)",
                  "  --accept             accept every finding", "",
-                 "Files: " + ", ".join(report.refused), ""]
-        lines += report.alias_open
+                 "Files: " + places.one_line(", ".join(report.refused)), ""]
+        lines += [places.without_breaks(item) for item in report.alias_open]
         lines += ["", "To keep all of them as they are:",
-                  f'  doppel import "{self.root}" --accept {" ".join(report.alias_tokens)}']
+                  f'  doppel import {places.in_command(self.root, "PROJECT")} --accept {" ".join(report.alias_tokens)}'
+                  + places.after_command(self.root, "PROJECT")]
         # a twin line can hold a byte that is not UTF-8: it is written as in the twin
         path.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")
         return path
@@ -2647,6 +2653,8 @@ class Project:
     def _not_written(self, rel: str) -> str:
         """Why import must not write this file of the project, or one of the two files a conflict puts next to it;
         "": it can."""
+        if places.in_state_folder(rel):                                 # in a twin that an older version wrote
+            return "a file of DoppelCode's own folder"
         for name in (rel, rel + ".doppel-merge", rel + ".doppel-incoming"):
             why = self.left_out(name)
             if why:
@@ -2904,7 +2912,7 @@ class Project:
         self._judged.clear()
         closed = [f"{f}: {why}" for f in wanted if (why := self._not_written(f))]
         if closed:
-            raise DoppelError("nothing was imported, a link stands in the place of a file: "
+            raise DoppelError("nothing was imported, these files are not written: "
                               + places.one_line("; ".join(closed)))
         stale = []
         for f in wanted:

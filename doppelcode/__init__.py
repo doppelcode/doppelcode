@@ -31,4 +31,4 @@ def _leave_start_folder() -> None:
 
 _leave_start_folder()
 
-__version__ = "0.7.0b15.post2"
+__version__ = "0.7.0b15.post3"

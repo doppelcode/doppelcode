@@ -98,7 +98,7 @@ def require_tools(root: Path, cfg: dict) -> None:
         shown = "\n".join(f"  {k}: {json.dumps(v)}" for k, v in sorted(values.items()))
         raise DoppelError("the project's .doppel/config.json names tools or flags that DoppelCode would run:\n"
                           f"{shown}\nThey are used only after you confirm them once on this computer:\n"
-                          f'  doppel trust "{root}"')
+                          f"  doppel trust {places.in_command(root, 'PROJECT')}{places.after_command(root, 'PROJECT')}")
 
 
 # -- twin folders --------------------------------------------------------------------------------------------------

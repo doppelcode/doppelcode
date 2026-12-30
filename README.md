@@ -7,9 +7,9 @@
 
 ![Original code vs the twin the AI sees](https://raw.githubusercontent.com/doppelcode/doppelcode/main/docs/before_after.png)
 
-**Version:** 0.7.0b15.post2 (public beta)
+**Version:** 0.7.0b15.post3 (public beta)
 
-**Date:** 2026-12-24
+**Date:** 2026-12-26
 
 DoppelCode lets you use AI coding agents on proprietary code while reducing what an AI sees of your code. It
 writes a **twin** of your project: the same code with your names and file names replaced by placeholders.
